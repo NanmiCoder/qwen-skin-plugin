@@ -2460,6 +2460,16 @@
                         <span class="qw-switch-track"></span>
                       </label>
                     </div>
+                    <div class="qw-row">
+                      <div class="qw-row-copy">
+                        <strong>动态壁纸</strong>
+                        <small>支持的皮肤会播放循环动态背景与开场视频；关闭后使用静态画面，更省 CPU</small>
+                      </div>
+                      <label class="qw-switch">
+                        <input type="checkbox" data-control="motionWallpaperEnabled" />
+                        <span class="qw-switch-track"></span>
+                      </label>
+                    </div>
                   </div>
                 </div>
               </section>
@@ -3880,6 +3890,7 @@
           ctrl === 'clickEffects' ||
           ctrl === 'particlesEnabled' ||
           ctrl === 'parallaxEnabled' ||
+          ctrl === 'motionWallpaperEnabled' ||
           ctrl === 'showEntryButton'
         ) {
           const patch = {};
@@ -4075,6 +4086,7 @@
       clickEffects: shadowRoot.querySelector('input[data-control="clickEffects"]'),
       particlesEnabled: shadowRoot.querySelector('input[data-control="particlesEnabled"]'),
       parallaxEnabled: shadowRoot.querySelector('input[data-control="parallaxEnabled"]'),
+      motionWallpaperEnabled: shadowRoot.querySelector('input[data-control="motionWallpaperEnabled"]'),
       showEntryButton: shadowRoot.querySelector('input[data-control="showEntryButton"]')
     };
 
@@ -4177,6 +4189,7 @@
     if (refs.checks.clickEffects) refs.checks.clickEffects.checked = settings.clickEffects !== false;
     if (refs.checks.particlesEnabled) refs.checks.particlesEnabled.checked = settings.particlesEnabled !== false;
     if (refs.checks.parallaxEnabled) refs.checks.parallaxEnabled.checked = settings.parallaxEnabled !== false;
+    if (refs.checks.motionWallpaperEnabled) refs.checks.motionWallpaperEnabled.checked = settings.motionWallpaperEnabled !== false;
 
     // Tab 3: Visual Tuning
     const lockTuning = activeIsNative || !enabled;

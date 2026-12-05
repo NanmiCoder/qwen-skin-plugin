@@ -57,6 +57,7 @@ const LINUX_AUTOSTART = path.join(process.env.XDG_CONFIG_HOME || path.join(HOME_
 
 const RUNTIME_SCRIPTS = [
   'src/storage.js',
+  'src/mediaRegistry.js',
   'src/tokenEngine.js',
   'src/skinPack.js',
   'src/customSkinStore.js',
@@ -681,6 +682,81 @@ export function buildInjectionBundle(extDir, assetBaseUrl = '') {
   return parts.join('\n');
 }
 
+/**
+ * Motion media chunk (assets.wallpaperVideo / introVideo of built-in skins). Kept OUT of the main bundle: it is a
+ * pure-data script evaluated right after the bundle on the same short-lived connection. It turns each clip into a
+ * Blob + blob: URL inside the page (the base64 source can then be garbage-collected — no closure keeps it alive),
+ * publishes them on `__QWEN_SKIN_MEDIA__.urls[path]` and fires `qw-skin-media-ready`. Posters stay in the main
+ * bundle, so a page that never receives this chunk simply shows still wallpapers. Returns '' when no skin ships video.
+ */
+export const MEDIA_SLOTS = ['wallpaperVideo', 'introVideo'];
+
+export function buildMediaChunk(extDir) {
+  const indexPath = path.join(extDir, 'skins', 'index.json');
+  if (!fs.existsSync(indexPath)) return '';
+  const catalog = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+  const pool = [];
+  const hashToIdx = new Map();
+  const keyToIdx = {};
+  const chunkHash = crypto.createHash('sha256');
+  for (const skin of (catalog && Array.isArray(catalog.skins) ? catalog.skins : [])) {
+    if (!skin || !skin.assets) continue;
+    for (const slot of MEDIA_SLOTS) {
+      const rel = skin.assets[slot];
+      if (!rel || typeof rel !== 'string') continue;
+      const clean = rel.replace(/^\.?\//, '');
+      if (clean in keyToIdx) continue;
+      const abs = path.join(extDir, clean);
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+      const buf = fs.readFileSync(abs);
+      const hash = crypto.createHash('sha256').update(buf).digest('hex');
+      let idx = hashToIdx.get(hash);
+      if (idx === undefined) {
+        idx = pool.length;
+        pool.push(buf.toString('base64'));
+        hashToIdx.set(hash, idx);
+      }
+      keyToIdx[clean] = idx;
+      chunkHash.update(`${clean}:${hash};`);
+    }
+  }
+  if (!pool.length) return '';
+  const chunkId = chunkHash.digest('hex').slice(0, 16);
+  return [
+    ';(function __QWEN_SKIN_MEDIA_CHUNK__() {',
+    '  "use strict";',
+    '  try {',
+    '    var search = String(location.search || ""), pathname = String(location.pathname || "");',
+    '    if (search.indexOf("qw-skin=off") >= 0 || /^\\/desktop-pages\\/(launcher|sidebar)/i.test(pathname)) return;',
+    '  } catch (_) {}',
+    '  var M = globalThis.__QWEN_SKIN_MEDIA__;',
+    '  if (!M || typeof M !== "object") { M = {}; globalThis.__QWEN_SKIN_MEDIA__ = M; }',
+    `  var ID = ${JSON.stringify(chunkId)};`,
+    '  if (M.ready && M.chunkId === ID) return;',
+    '  var prev = M.urls || {};',
+    '  for (var pk in prev) { try { URL.revokeObjectURL(prev[pk]); } catch (_) {} }',
+    `  var P = ${JSON.stringify(pool)};`,
+    `  var K = ${JSON.stringify(keyToIdx)};`,
+    '  var made = [];',
+    '  for (var i = 0; i < P.length; i++) {',
+    '    var bin = atob(P[i]); var u = new Uint8Array(bin.length);',
+    '    for (var j = 0; j < bin.length; j++) u[j] = bin.charCodeAt(j);',
+    '    made.push(URL.createObjectURL(new Blob([u], { type: "video/mp4" })));',
+    '    P[i] = null; bin = null; u = null;',
+    '  }',
+    '  var urls = Object.create(null);',
+    '  for (var k in K) urls[k] = made[K[k]];',
+    '  M.urls = urls; M.chunkId = ID; M.ready = true;',
+    '  try { globalThis.dispatchEvent(new Event("qw-skin-media-ready")); } catch (_) {}',
+    '})();'
+  ].join('\n');
+}
+
+/** Main Qianwen pages get the media chunk; the standalone settings window only needs posters for thumbnails. */
+export function shouldInjectMediaChunk(target) {
+  return !!target && !isSettingsTarget(target);
+}
+
 /* ---------------- Qianwen App Detection & Launch ---------------- */
 
 // Registry value -> qianwen.exe: values can be a quoted exe with an icon index ("...\qianwen.exe",0), the uninstaller
@@ -950,7 +1026,25 @@ const VERIFY_DOM_EXPR = `(() => {
     hasRuntimeStyle: !!document.getElementById('qw-skin-runtime-style'),
     hasBackdrop: !!document.getElementById('qw-skin-backdrop-host'),
     hasEntryButton: !!document.getElementById('qw-skin-entry-host'),
-    hasIntroHost: !!document.getElementById('qw-skin-intro-host')
+    hasIntroHost: !!document.getElementById('qw-skin-intro-host'),
+    media: (() => {
+      try {
+        const M = globalThis.__QWEN_SKIN_MEDIA__;
+        const s = M && typeof M.stats === 'function' ? M.stats() : null;
+        const bd = globalThis.__QWEN_SKIN_BACKDROP__;
+        const ms = bd && typeof bd.getMotionState === 'function' ? bd.getMotionState() : null;
+        return {
+          registry: !!s,
+          ready: !!(M && M.ready),
+          tracked: s ? s.tracked : 0,
+          playing: s ? s.playing : 0,
+          detachedPlaying: s ? s.detachedPlaying : 0,
+          fallbackReason: (ms && ms.fallbackReason) || ''
+        };
+      } catch (_) {
+        return null;
+      }
+    })()
   };
 })()`;
 
@@ -1034,7 +1128,18 @@ async function probeTarget(target) {
   }
 }
 
-async function injectWithClient(client, target, bundleSource, keepSessionOpen = false) {
+async function pushMediaChunk(client, target, mediaChunk) {
+  if (!mediaChunk || !shouldInjectMediaChunk(target)) return false;
+  try {
+    const res = await client.send('Runtime.evaluate', { expression: mediaChunk, returnByValue: false }, 10000);
+    return !(res && res.exceptionDetails);
+  } catch (_) {
+    // posters keep the page fully skinned; the clip simply does not move
+    return false;
+  }
+}
+
+async function injectWithClient(client, target, bundleSource, keepSessionOpen = false, mediaChunk = '') {
   // Enforce signing-safety invariant: never hold a persistent page WS on non-settings tabs
   const allowKeepOpen = !!keepSessionOpen && isSettingsTarget(target);
   if (allowKeepOpen) {
@@ -1048,6 +1153,8 @@ async function injectWithClient(client, target, bundleSource, keepSessionOpen = 
   if (evalRes && evalRes.exceptionDetails) {
     throw new Error(evalRes.exceptionDetails.text || 'Injection runtime exception');
   }
+  // same short-lived socket, immediately (not after the verify sleep): the posters are already up, the clips follow
+  await pushMediaChunk(client, target, mediaChunk);
   await sleep(220);
   let verify = await client.send('Runtime.evaluate', {
     expression: VERIFY_DOM_EXPR,
@@ -1069,10 +1176,10 @@ async function injectWithClient(client, target, bundleSource, keepSessionOpen = 
   return { status, client };
 }
 
-async function injectIntoTarget(target, bundleSource, keepSessionOpen = false) {
+async function injectIntoTarget(target, bundleSource, keepSessionOpen = false, mediaChunk = '') {
   const client = await openCdpClient(target.webSocketDebuggerUrl);
   try {
-    return await injectWithClient(client, target, bundleSource, keepSessionOpen);
+    return await injectWithClient(client, target, bundleSource, keepSessionOpen, mediaChunk);
   } catch (err) {
     client.close();
     throw err;
@@ -1618,7 +1725,9 @@ async function runStatus(opts) {
       ? `✓ 千问皮肤已实装生效（CDP :${opts.cdpPort}，${result.pages.filter(p => p.injected).length} 个千问页面已注入）`
       : `✗ 未检测到生效的千问皮肤（cdpReachable=${result.cdpReachable}, qianwenRunning=${result.qianwenRunning}）`);
     for (const p of result.pages) {
-      console.log(`  - ${p.href || p.targetUrl} | injected=${p.injected} skin=${p.skinId} style=${p.hasRuntimeStyle} backdrop=${p.hasBackdrop} entry=${p.hasEntryButton}`);
+      const m = p.media;
+      const mediaTxt = m ? ` media=${m.ready ? 'ready' : 'none'} playing=${m.playing} detached=${m.detachedPlaying}${m.fallbackReason ? ` fallback=${m.fallbackReason}` : ''}` : '';
+      console.log(`  - ${p.href || p.targetUrl} | injected=${p.injected} skin=${p.skinId} style=${p.hasRuntimeStyle} backdrop=${p.hasBackdrop} entry=${p.hasEntryButton}${mediaTxt}`);
     }
   }
   process.exit(result.ok ? 0 : 1);
@@ -1690,6 +1799,12 @@ async function runTeardown(opts) {
           }
         } catch (_) {}
       }
+      try {
+        const M = globalThis.__QWEN_SKIN_MEDIA__;
+        if (M && typeof M.revokeAll === 'function') M.revokeAll();
+        else if (M && M.urls) for (const k of Object.keys(M.urls)) { try { URL.revokeObjectURL(M.urls[k]); } catch (_) {} }
+      } catch (_) {}
+      try { delete globalThis.__QWEN_SKIN_MEDIA__; } catch (_) { globalThis.__QWEN_SKIN_MEDIA__ = undefined; }
       try { delete globalThis.__QWEN_SKIN_RUNTIME__; } catch (_) { globalThis.__QWEN_SKIN_RUNTIME__ = undefined; }
       try { globalThis.__QWEN_SKIN_CDP_PENDING__ = false; } catch (_) {}
       return true;
@@ -1748,6 +1863,7 @@ async function runResident(opts) {
   const { server, port: assetPort } = await startAssetServer(opts.extDir, opts.assetPort);
   const assetBaseUrl = `http://127.0.0.1:${assetPort}/`;
   const bundleSource = buildInjectionBundle(opts.extDir, assetBaseUrl);
+  const mediaChunk = buildMediaChunk(opts.extDir);
 
   const cleanup = () => {
     releasePidFile();
@@ -2212,6 +2328,10 @@ async function runResident(opts) {
 
         // If a main Qianwen page is ALREADY injected (e.g. daemon hot-restarted), record it & stay 100% detached!
         if (preDom && preDom.injected && !keepOpen) {
+          // hot restart: a runtime that has the media registry but never got its clips gets them now (same socket)
+          if (preDom.media && preDom.media.registry && !preDom.media.ready) {
+            await pushMediaChunk(sharedCli, target, mediaChunk);
+          }
           sharedCli.close();
           sharedCli = null;
           injectedTargets.set(target.id, preDom);
@@ -2242,7 +2362,7 @@ async function runResident(opts) {
             : `globalThis.__QWEN_SKIN_SURFACE__ = "settings";\n`;
           targetBundle = preamble + bundleSource;
         }
-        const { status, client } = await injectWithClient(sharedCli, target, targetBundle, keepOpen);
+        const { status, client } = await injectWithClient(sharedCli, target, targetBundle, keepOpen, mediaChunk);
         sharedCli = null;
         if (status && status.injected) {
           injectedTargets.set(target.id, status);

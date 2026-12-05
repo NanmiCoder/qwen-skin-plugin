@@ -29,6 +29,8 @@
     clickEffects: true,
     particlesEnabled: true,
     parallaxEnabled: true,
+    // looping background video + intro clip on skins that ship them (posters are used when off)
+    motionWallpaperEnabled: true,
     showEntryButton: true,
     perSkinOverrides: {}
   });
@@ -67,6 +69,10 @@
         typeof src.parallaxEnabled === 'boolean'
           ? src.parallaxEnabled
           : DEFAULT_SETTINGS.parallaxEnabled,
+      motionWallpaperEnabled:
+        typeof src.motionWallpaperEnabled === 'boolean'
+          ? src.motionWallpaperEnabled
+          : DEFAULT_SETTINGS.motionWallpaperEnabled,
       showEntryButton:
         typeof src.showEntryButton === 'boolean'
           ? src.showEntryButton

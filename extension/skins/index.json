@@ -14,6 +14,8 @@
       "assets": {
         "wallpaper": "skins/07-velvet-veil/assets/wallpaper.jpg",
         "introImage": "skins/07-velvet-veil/assets/intro.jpg",
+        "wallpaperVideo": "skins/07-velvet-veil/assets/wallpaper.mp4",
+        "introVideo": "skins/07-velvet-veil/assets/intro.mp4",
         "mascotChibi": "skins/07-velvet-veil/assets/mascot-chibi.png",
         "mascotFullbody": "skins/07-velvet-veil/assets/mascot-fullbody.png"
       },
@@ -35,8 +37,8 @@
           "y": 0.74
         },
         "wallpaperFocus": {
-          "x": 0.74,
-          "y": 0.27
+          "x": 0.84,
+          "y": 0.54
         },
         "crops": [
           {
@@ -66,7 +68,7 @@
         "wpBlur": 0,
         "surfaceOpacity": 0.8,
         "scrimOpacity": 0.62,
-        "wpPosX": 80,
+        "wpPosX": 60,
         "radiusStyle": "soft",
         "mascotMode": "none",
         "mascotOpacity": 0.9,

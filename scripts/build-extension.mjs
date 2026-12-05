@@ -3,7 +3,8 @@
  * qwen-skin-plugin · 零依赖构建脚本（Node.js ESM）
  *
  * 功能：
- *  1. 扫描 skins/<dir>/skin.json（按 order 排序），校验契约字段、安全禁词与 WCAG AA 对比度
+ *  1. 扫描 skins/<dir>/skin.json（按 order 排序），校验契约字段、安全禁词与 WCAG AA 对比度，
+ *     以及素材类型门禁（图片槽位必须是图片；wallpaperVideo / introVideo 的编码、体积、海报成对与 motion.lock.json）
  *  2. 复制皮肤包资产至 extension/skins/<dir>/ 并生成 extension/skins/index.json
  *  3. 同步 preview/introEngine.js 与 preview/ambientEngine.js 至 extension/src/engines/
  *     （同步时自动保证 introEngine 具备 crossOrigin='anonymous' 与完整皮肤 ID 别名兼容）
@@ -15,6 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { checkSkinMedia, MOTION_LOCK_FILE } from './lib/media-probe.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -195,6 +197,12 @@ function validateSkin(dirName, skinDir, rawText, manifest) {
     }
   }
 
+  // Media type gate: image slots must be real images, motion slots must be compliant H.264 MP4 paired with a
+  // frame-0 poster whose sha256 is pinned in assets/motion.lock.json (see scripts/encode-motion.mjs)
+  if (errors.length === 0 && manifest.assets && typeof manifest.assets === 'object') {
+    errors.push(...checkSkinMedia(skinDir, manifest.assets).errors);
+  }
+
   // Intro / defaults / particleTheme / arrays
   if (!manifest.intro || typeof manifest.intro !== 'object' || typeof manifest.intro.style !== 'string') {
     errors.push('缺少有效的 intro 配置（需含 intro.style）');
@@ -326,6 +334,13 @@ function buildSkins() {
       assetBytes += fs.statSync(dstAsset).size;
       assetCount += 1;
       resolvedAssets[assetKey] = `skins/${pack.dirName}/${cleanRel}`;
+    }
+
+    // Motion lock travels with the packed assets so the bundled copy stays verifiable
+    const lockSrc = path.join(pack.skinDir, 'assets', MOTION_LOCK_FILE);
+    if (fs.existsSync(lockSrc)) {
+      fs.mkdirSync(path.join(destSkinDir, 'assets'), { recursive: true });
+      fs.copyFileSync(lockSrc, path.join(destSkinDir, 'assets', MOTION_LOCK_FILE));
     }
 
     indexSkins.push({

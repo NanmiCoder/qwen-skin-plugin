@@ -19,6 +19,7 @@ const DEFAULT_SETTINGS = {
   clickEffects: true,
   particlesEnabled: true,
   parallaxEnabled: true,
+  motionWallpaperEnabled: true,
   showEntryButton: true,
   perSkinOverrides: {}
 };

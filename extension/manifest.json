@@ -48,6 +48,7 @@
       ],
       "js": [
         "src/storage.js",
+        "src/mediaRegistry.js",
         "src/tokenEngine.js",
         "src/skinPack.js",
         "src/customSkinStore.js",

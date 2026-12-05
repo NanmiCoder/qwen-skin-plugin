@@ -57,7 +57,9 @@
   let introHost = null;
 
   let sceneEl = null;
+  let wpWrap = null;
   let wpImg = null;
+  let wpVideo = null;
   let scrimEl = null;
   let underCanvas = null;
   let overCanvas = null;
@@ -70,6 +72,17 @@
   let ambientDriver = null;
   let ambientInitialized = false;
   let currentWallpaperSrc = '';
+
+  // Motion wallpaper state (assets.wallpaperVideo, poster = assets.wallpaper)
+  let mediaResolver = () => '';
+  let motionPath = '';
+  let motionSrc = '';
+  let motionErrorSrc = '';
+  let motionFallback = '';
+  let motionListenersBound = false;
+  const watchdog = { timer: 0, total: 0, dropped: 0, bad: 0 };
+  const WATCHDOG_INTERVAL_MS = 10000;
+  const WATCHDOG_DROP_RATE = 0.15;
   let mascotLineIdx = 0;
   let mascotBubbleTimer = 0;
   let activeFallbackIntroAbort = null;
@@ -696,16 +709,24 @@
     .qw-layer-bg {
       transform: translate3d(calc(var(--px) * -14px), calc(var(--py) * -9px), 0);
     }
+    /* opacity / blur / breathing live on the wrapper so the poster <img> and the motion <video>
+       stack inside it at full opacity and composite exactly like a single wallpaper layer */
+    .qw-wp {
+      position: absolute;
+      inset: 0;
+      opacity: var(--qw-wp-opacity);
+      filter: blur(var(--qw-wp-blur));
+      transform-origin: var(--qw-wp-pos-x) 42%;
+      animation: qw-breathe 10s ease-in-out infinite;
+    }
     .qw-wallpaper {
+      position: absolute;
+      inset: 0;
       width: 100%;
       height: 100%;
       object-fit: cover;
       object-position: var(--qw-wp-pos-x) 38%;
       display: block;
-      opacity: var(--qw-wp-opacity);
-      filter: blur(var(--qw-wp-blur));
-      transform-origin: var(--qw-wp-pos-x) 42%;
-      animation: qw-breathe 10s ease-in-out infinite;
       transition: opacity 0.55s ease;
     }
     .qw-wallpaper.is-swapping {
@@ -713,6 +734,13 @@
     }
     .qw-wallpaper.is-empty {
       display: none;
+    }
+    .qw-wp-video {
+      opacity: 0;
+      transition: opacity 0.4s ease;
+    }
+    .qw-wp-video.is-live {
+      opacity: 1;
     }
     @keyframes qw-breathe {
       0%, 100% { transform: scale(1); }
@@ -799,14 +827,14 @@
     .qw-scene.no-parallax .qw-layer {
       transform: none !important;
     }
-    .qw-scene.no-parallax .qw-wallpaper,
+    .qw-scene.no-parallax .qw-wp,
     .qw-scene.no-parallax .atmos,
     .qw-scene.no-parallax .qw-sheen {
       animation: none !important;
     }
     @media (prefers-reduced-motion: reduce) {
       .qw-layer { transform: none !important; }
-      .qw-wallpaper, .atmos, .qw-sheen { animation: none !important; }
+      .qw-wp, .atmos, .qw-sheen { animation: none !important; }
     }
   `;
 
@@ -1133,7 +1161,10 @@
       <style>${BACKDROP_CSS}</style>
       <div class="qw-scene">
         <div class="qw-layer qw-layer-bg">
-          <img class="qw-wallpaper is-empty" alt="" aria-hidden="true" />
+          <div class="qw-wp">
+            <img class="qw-wallpaper is-empty" alt="" aria-hidden="true" />
+            <video class="qw-wallpaper qw-wp-video" muted playsinline loop preload="none" disablepictureinpicture disableremoteplayback aria-hidden="true"></video>
+          </div>
         </div>
         <div class="qw-layer qw-layer-atmos" aria-hidden="true">
           <span class="atmos atmos-1"></span>
@@ -1146,7 +1177,10 @@
       </div>
     `;
     sceneEl = bShadow.querySelector('.qw-scene');
-    wpImg = bShadow.querySelector('.qw-wallpaper');
+    wpWrap = bShadow.querySelector('.qw-wp');
+    wpImg = bShadow.querySelector('img.qw-wallpaper');
+    wpVideo = bShadow.querySelector('video.qw-wp-video');
+    initMotionVideo();
     scrimEl = bShadow.querySelector('.qw-scrim');
     underCanvas = bShadow.querySelector('.qw-canvas-under');
 
@@ -1308,6 +1342,164 @@
   }
 
   /* ========================================================================
+     Motion wallpaper: the poster <img> is always the base layer; the looping
+     <video> fades in on top once it really plays. syncMotion() is the single
+     place that decides between release (decoder freed) / pause / play.
+     ======================================================================== */
+  const MEDIA = () => {
+    const M = root.__QWEN_SKIN_MEDIA__;
+    return M && typeof M.track === 'function' ? M : null;
+  };
+
+  function motionBlockReason() {
+    if (!enabled) return 'disabled';
+    if (!motionSrc) return 'no-source';
+    if (currentSettings && currentSettings.motionWallpaperEnabled === false) return 'user-off';
+    if (reduceMotion()) return 'reduced-motion';
+    if (Number((currentTuning && currentTuning.wpBlur) || 0) >= 6) return 'blur';
+    if (motionFallback) return motionFallback;
+    if (motionErrorSrc && motionErrorSrc === motionSrc) return 'error';
+    return '';
+  }
+
+  function stopWatchdog() {
+    if (watchdog.timer) clearInterval(watchdog.timer);
+    watchdog.timer = 0;
+    watchdog.bad = 0;
+  }
+
+  function startWatchdog() {
+    if (watchdog.timer || !wpVideo || typeof wpVideo.getVideoPlaybackQuality !== 'function') return;
+    const q0 = wpVideo.getVideoPlaybackQuality();
+    watchdog.total = q0.totalVideoFrames;
+    watchdog.dropped = q0.droppedVideoFrames;
+    watchdog.bad = 0;
+    watchdog.timer = setInterval(() => {
+      if (!wpVideo || typeof wpVideo.getVideoPlaybackQuality !== 'function') return;
+      const q = wpVideo.getVideoPlaybackQuality();
+      const total = q.totalVideoFrames - watchdog.total;
+      const dropped = q.droppedVideoFrames - watchdog.dropped;
+      watchdog.total = q.totalVideoFrames;
+      watchdog.dropped = q.droppedVideoFrames;
+      if (total < 24 || dropped < 0) return; // paused most of the window, or counters reset with a new src
+      watchdog.bad = dropped / total > WATCHDOG_DROP_RATE ? watchdog.bad + 1 : 0;
+      if (watchdog.bad >= 2) {
+        // this machine cannot keep up: stay on the poster for the rest of the session
+        motionFallback = 'dropped-frames';
+        syncMotion();
+      }
+    }, WATCHDOG_INTERVAL_MS);
+  }
+
+  function releaseWallpaperVideo() {
+    stopWatchdog();
+    if (!wpVideo) return;
+    wpVideo.classList.remove('is-live');
+    const M = MEDIA();
+    if (wpVideo.hasAttribute('src')) {
+      if (M) {
+        M.release(wpVideo);
+      } else {
+        try { wpVideo.pause(); } catch (_) {}
+        wpVideo.removeAttribute('src');
+        try { wpVideo.load(); } catch (_) {}
+      }
+    } else if (M) {
+      M.untrack(wpVideo);
+    }
+  }
+
+  function syncMotion() {
+    if (!wpVideo) return;
+    if (motionBlockReason()) {
+      releaseWallpaperVideo();
+      return;
+    }
+    if (wpVideo.getAttribute('src') !== motionSrc) {
+      const M = MEDIA();
+      if (M) M.track(wpVideo);
+      wpVideo.preload = 'auto';
+      wpVideo.src = motionSrc;
+    }
+    if (introPlaying) {
+      // handoff invariant: during the intro the background shows frame 0 (= the poster the intro lands on)
+      stopWatchdog();
+      wpVideo.classList.remove('is-live');
+      try { wpVideo.pause(); } catch (_) {}
+      try { if (wpVideo.currentTime !== 0) wpVideo.currentTime = 0; } catch (_) {}
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      stopWatchdog();
+      try { wpVideo.pause(); } catch (_) {}
+      return;
+    }
+    if (wpVideo.paused) {
+      const p = wpVideo.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    }
+    startWatchdog();
+  }
+
+  function refreshMotion() {
+    if (!enabled || !currentSkin) return;
+    const next = motionPath ? mediaResolver(motionPath) || '' : '';
+    if (next !== motionSrc) {
+      releaseWallpaperVideo();
+      motionSrc = next;
+    }
+    syncMotion();
+  }
+
+  function initMotionVideo() {
+    if (!wpVideo) return;
+    wpVideo.muted = true;
+    wpVideo.defaultMuted = true;
+    wpVideo.playsInline = true;
+    wpVideo.loop = true;
+    wpVideo.addEventListener('playing', () => {
+      if (!motionBlockReason() && !introPlaying && wpVideo.hasAttribute('src')) wpVideo.classList.add('is-live');
+    });
+    wpVideo.addEventListener('error', () => {
+      const bad = wpVideo.getAttribute('src');
+      if (!bad) return;
+      motionErrorSrc = bad; // a broken clip never retries; the poster stays
+      releaseWallpaperVideo();
+    });
+    if (motionListenersBound || typeof document === 'undefined') return;
+    motionListenersBound = true;
+    document.addEventListener('visibilitychange', syncMotion);
+    try {
+      const mq = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (mq && typeof mq.addEventListener === 'function') mq.addEventListener('change', syncMotion);
+      else if (mq && typeof mq.addListener === 'function') mq.addListener(syncMotion);
+    } catch (_) {}
+  }
+
+  function introVideoGetter(skin) {
+    const path = skin && skin.assets && skin.assets.introVideo;
+    if (!path) return null;
+    // evaluated lazily right before the reveal, so a media chunk that arrives mid-intro is still used
+    return () => {
+      if (currentSettings && currentSettings.motionWallpaperEnabled === false) return '';
+      if (reduceMotion() || motionFallback) return '';
+      return mediaResolver(path) || '';
+    };
+  }
+
+  function getMotionState() {
+    const block = motionBlockReason();
+    return {
+      src: motionSrc ? motionSrc.slice(0, 64) : '',
+      live: !!(wpVideo && wpVideo.classList.contains('is-live')),
+      paused: wpVideo ? wpVideo.paused : true,
+      currentTime: wpVideo ? wpVideo.currentTime : 0,
+      blocked: block,
+      fallbackReason: motionFallback || (block === 'error' ? 'error' : '')
+    };
+  }
+
+  /* ========================================================================
      Public Lifecycle API
      ======================================================================== */
   function apply(skin, tuning, settings, resolveAssetUrl) {
@@ -1379,6 +1571,15 @@
     } else {
       wpImg.classList.remove('is-empty', 'is-swapping');
     }
+
+    // Motion layer over the poster (only built-in skins declare assets.wallpaperVideo)
+    motionPath = (skin.assets && skin.assets.wallpaperVideo) || '';
+    const nextMotion = motionPath ? mediaResolver(motionPath) || '' : '';
+    if (nextMotion !== motionSrc) {
+      releaseWallpaperVideo();
+      motionSrc = nextMotion;
+    }
+    syncMotion();
 
     // Corner mascot pendant
     const mascotMode = currentTuning.mascotMode || 'none';
@@ -1467,6 +1668,8 @@
     if (enabled && ambientDriver && typeof ambientDriver.pause === 'function') {
       ambientDriver.pause(false);
     }
+    // the curtain has fully faded over frame 0: start the loop from there
+    syncMotion();
   }
 
   function playIntro(skin, resolveAssetUrl, opts = {}) {
@@ -1489,6 +1692,7 @@
     if (ambientDriver && typeof ambientDriver.pause === 'function') {
       ambientDriver.pause(true);
     }
+    syncMotion();
 
     introHost.style.display = 'block';
     introHost.style.pointerEvents = 'auto';
@@ -1532,8 +1736,9 @@
               }
             : null,
           // with a dedicated intro image, focus/anchor describe that image; the wallpaper keeps its own focus
+          // `video` resolves the optional intro clip lazily (null = poster only); its frame 0 is the poster
           introImage: safeIntroImageUrl
-            ? { src: safeIntroImageUrl, focus: intro.focus || null, anchor: intro.anchor || null, centerX: intro.centerX, centerY: intro.centerY }
+            ? { src: safeIntroImageUrl, video: introVideoGetter(skin), focus: intro.focus || null, anchor: intro.anchor || null, centerX: intro.centerX, centerY: intro.centerY }
             : null,
           bridge: intro.bridge || (safeIntroImageUrl ? 'curtain' : null),
           titleAlign: intro.titleAlign === 'right' ? 'right' : 'left',
@@ -1608,10 +1813,10 @@ html.${ENTRANCE_CLASS} body > #root main .composer-box {
     // let the user interact immediately while the curtain fades
     if (introHost) introHost.style.pointerEvents = 'none';
     // restart the wallpaper breathing so it sits exactly at scale(1) under the fading canvas
-    if (wpImg) {
-      wpImg.style.animation = 'none';
-      void wpImg.offsetWidth;
-      wpImg.style.animation = '';
+    if (wpWrap) {
+      wpWrap.style.animation = 'none';
+      void wpWrap.offsetWidth;
+      wpWrap.style.animation = '';
     }
     if (enabled && ambientDriver && typeof ambientDriver.pause === 'function') {
       ambientDriver.pause(false);
@@ -1658,6 +1863,11 @@ html.${ENTRANCE_CLASS} body > #root main .composer-box {
     currentSkin = null;
     stopIntro();
     endIntroHandoff();
+    // free the decoder (pausing alone keeps it) and forget the sources so a later apply() restores everything
+    releaseWallpaperVideo();
+    motionPath = '';
+    motionSrc = '';
+    currentWallpaperSrc = '';
 
     if (ambientDriver) {
       if (typeof ambientDriver.pause === 'function') ambientDriver.pause(true);
@@ -1682,6 +1892,11 @@ html.${ENTRANCE_CLASS} body > #root main .composer-box {
     playIntro,
     stopIntro,
     triggerBurst,
+    refreshMotion,
+    getMotionState,
+    setMediaResolver(fn) {
+      mediaResolver = typeof fn === 'function' ? fn : () => '';
+    },
     isIntroPlaying: () => introPlaying
   };
 })(globalThis);

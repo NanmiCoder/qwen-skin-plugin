@@ -205,6 +205,7 @@
     clickEffects: true,
     particlesEnabled: true,
     parallaxEnabled: true,
+    motionWallpaperEnabled: true,
     showEntryButton: true,
     perSkinOverrides: {}
   };
@@ -250,6 +251,45 @@
       // Fall back to relative path in non-extension preview/test environments.
     }
     return clean;
+  }
+
+  // Video slots (assets.wallpaperVideo / introVideo) never fall back to a network URL: in desktop CDP mode they only
+  // resolve through the media chunk's blob: map (posters stay on screen until it arrives, or forever if it never does).
+  function resolveMediaUrl(path) {
+    if (!path || typeof path !== 'string') return '';
+    const trimmed = path.trim();
+    if (!trimmed || trimmed.startsWith('idb:')) return '';
+    if (/^blob:/i.test(trimmed)) return trimmed;
+    const clean = trimmed.replace(/^\.?\//, '');
+    if (root.__QWEN_SKIN_CDP_MODE__) {
+      const M = root.__QWEN_SKIN_MEDIA__;
+      const url = M && M.urls ? M.urls[clean] : '';
+      return typeof url === 'string' ? url : '';
+    }
+    try {
+      if (typeof chrome !== 'undefined' && chrome && chrome.runtime && typeof chrome.runtime.getURL === 'function') {
+        return chrome.runtime.getURL(clean);
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  function releaseMediaRegistry() {
+    const M = root.__QWEN_SKIN_MEDIA__;
+    try {
+      if (M && typeof M.revokeAll === 'function') M.revokeAll();
+      else if (M && M.urls) for (const k of Object.keys(M.urls)) URL.revokeObjectURL(M.urls[k]);
+    } catch (_) {}
+    try { delete root.__QWEN_SKIN_MEDIA__; } catch (_) { root.__QWEN_SKIN_MEDIA__ = undefined; }
+  }
+
+  if (BACKDROP && typeof BACKDROP.setMediaResolver === 'function') {
+    BACKDROP.setMediaResolver(resolveMediaUrl);
+  }
+  if (!SETTINGS_SURFACE && typeof root.addEventListener === 'function') {
+    root.addEventListener('qw-skin-media-ready', () => {
+      if (BACKDROP && typeof BACKDROP.refreshMotion === 'function') BACKDROP.refreshMotion();
+    });
   }
 
   function cloneSettings(s) {
@@ -531,6 +571,7 @@
       if (TOKEN_ENGINE && typeof TOKEN_ENGINE.clear === 'function') {
         TOKEN_ENGINE.clear();
       }
+      releaseMediaRegistry();
       const hook = root.__QWEN_SKIN_SETTINGS_HOOK__;
       if (hook && typeof hook.destroy === 'function') {
         try { hook.destroy(); } catch (_) {}

@@ -666,6 +666,9 @@
 
     // optional dedicated intro image + bridge transition into the theme wallpaper
     const introSrc = (cfg.introImage && cfg.introImage.src) || '';
+    // optional intro clip: cfg.introImage.video() → url | '' (evaluated lazily, shortly before the reveal).
+    // Its frame 0 is the intro image itself, so strokes / ghost / four-flash all keep using the image.
+    const introVideoFn = introSrc && cfg.introImage && typeof cfg.introImage.video === 'function' ? cfg.introImage.video : null;
     const bridge = introSrc && cfg.bridge !== 'none' ? (cfg.bridge || 'curtain') : null;
     if (bridge && !(opts.cues && Number.isFinite(opts.cues.bridge))) {
       C.bridge = C.handoff - 0.2 * timeScale;
@@ -680,9 +683,81 @@
     const freeCanvases = () => { pool.forEach(c => { c.width = 1; c.height = 1; }); pool.length = 0; };
     const mk = (w, h) => { const c = makeCanvas(w, h); pool.push(c); return c; };
 
+    /* ---- intro clip: one creation point, one release point ------------- */
+    const media = new Set();
+    const vid = { el: null, state: introVideoFn ? 'idle' : 'off', dirty: false, lastT: -1, rate: clamp(1 / timeScale, 0.5, 2) };
+    let perfPaint = null, introPoster = null, curtainCovered = false;
+    const mediaRegistry = () => { const M = window.__QWEN_SKIN_MEDIA__; return M && typeof M.track === 'function' ? M : null; };
+    const releaseMedia = () => {
+      const M = mediaRegistry();
+      for (const v of media) {
+        try { v.onloadeddata = null; v.onerror = null; v.pause(); v.removeAttribute('src'); v.load(); } catch (_) {}
+        if (M) M.untrack(v);
+      }
+      media.clear();
+      vid.el = null;
+      if (vid.state !== 'off') vid.state = 'done';
+    };
+    function acquireIntroVideo(url) {
+      const v = document.createElement('video');
+      media.add(v);
+      const M = mediaRegistry();
+      if (M) M.track(v);
+      v.muted = true; v.defaultMuted = true; v.playsInline = true;
+      v.loop = false; v.autoplay = false; v.preload = 'auto';
+      v.setAttribute('aria-hidden', 'true');
+      if (!/^(data|blob):/.test(url)) v.crossOrigin = 'anonymous';
+      v.onloadeddata = () => { if (aborted) releaseMedia(); };
+      v.onerror = () => { releaseMedia(); };
+      v.src = url;
+      return v;
+    }
+    const armFrameCallback = v => {
+      if (!v || typeof v.requestVideoFrameCallback !== 'function') return;
+      v.requestVideoFrameCallback(() => { if (vid.el === v) { vid.dirty = true; armFrameCallback(v); } });
+    };
+    // reveal-locked playback: fetch the url while the stage is still black, start exactly at the reveal from frame 0,
+    // give up (poster for the whole show) if it is not decodable by the glint, hold the last frame when it ends
+    function mediaStep(t) {
+      if (vid.state === 'off' || vid.state === 'done' || vid.state === 'captured') return;
+      if (skipAt >= 0) { releaseMedia(); return; } // skipped: the clip never (re)starts
+      if (vid.state === 'idle') {
+        if (t < C.reveal - 1.5 * timeScale) return;
+        if (!perfPaint) { vid.state = 'done'; return; } // no dedicated intro stage to paint the clip on
+        let url = '';
+        try { url = introVideoFn() || ''; } catch (_) { url = ''; }
+        if (!url || aborted) { vid.state = 'done'; return; }
+        vid.el = acquireIntroVideo(url);
+        vid.state = 'loading';
+      }
+      if (vid.state === 'loading' && t >= C.reveal) {
+        const v = vid.el;
+        if (v && v.readyState >= 2) {
+          try { v.currentTime = 0; } catch (_) {}
+          v.playbackRate = vid.rate;
+          vid.state = 'playing';
+          armFrameCallback(v);
+          const pr = v.play();
+          if (pr && typeof pr.catch === 'function') pr.catch(() => { if (vid.el === v) releaseMedia(); });
+        } else if (t >= C.glint) {
+          releaseMedia();
+        }
+      }
+      if (vid.state === 'playing' && vid.el && perfPaint && vid.el.readyState >= 2) {
+        const v = vid.el;
+        const fresh = typeof v.requestVideoFrameCallback === 'function' ? vid.dirty : v.currentTime !== vid.lastT;
+        if (fresh) {
+          vid.dirty = false;
+          vid.lastT = v.currentTime;
+          perfPaint(v);
+        }
+      }
+    }
+
     const finish = () => {
       if (aborted) return;
       aborted = true;
+      releaseMedia();
       cancelAnimationFrame(raf);
       cleanupListeners();
       root.classList.add('is-done');
@@ -698,6 +773,8 @@
     const nowT = () => (performance.now() - startedAt) / 1000;
     const skip = () => {
       if (aborted) return;
+      // skip / stopIntro / switching the skin off: hand the decoder back now; perfC keeps the last painted frame
+      releaseMedia();
       if (startedAt < 0) { finish(); return; }
       if (skipAt < 0) skipAt = Math.min(nowT(), C.handoff);
     };
@@ -711,13 +788,45 @@
     }
     const ctrl = {
       skip, done, cues: C,
-      abort() { if (!aborted) { aborted = true; cancelAnimationFrame(raf); cleanupListeners(); freeCanvases(); root.remove(); current = null; } }
+      abort() { if (!aborted) { aborted = true; releaseMedia(); cancelAnimationFrame(raf); cleanupListeners(); freeCanvases(); root.remove(); current = null; } },
+      /** capture tools: seek the intro clip to the frame shown at time t (resolves once perfC holds it) */
+      seekMedia(t) {
+        return new Promise(resolve => {
+          if (!introVideoFn || aborted || !perfPaint) { resolve(false); return; }
+          if (t < C.reveal) { if (introPoster) perfPaint(introPoster); resolve(true); return; }
+          if (!vid.el) {
+            let url = '';
+            try { url = introVideoFn() || ''; } catch (_) { url = ''; }
+            if (!url) { resolve(false); return; }
+            vid.el = acquireIntroVideo(url);
+          }
+          vid.state = 'captured';
+          const v = vid.el;
+          try { v.pause(); } catch (_) {}
+          const go = () => {
+            if (aborted || vid.el !== v) { resolve(false); return; }
+            const dur = Number.isFinite(v.duration) ? v.duration : 0;
+            const target = Math.max(0, (t - C.reveal) * vid.rate);
+            const at = dur ? Math.min(target, Math.max(0, dur - 0.001)) : target;
+            const paint = () => { if (!aborted && vid.el === v && v.readyState >= 2) perfPaint(v); resolve(true); };
+            if (Math.abs(v.currentTime - at) < 1e-3 && v.readyState >= 2) { paint(); return; }
+            v.addEventListener('seeked', paint, { once: true });
+            try { v.currentTime = at; } catch (_) { resolve(false); }
+          };
+          if (v.readyState >= 1) go();
+          else {
+            v.addEventListener('loadedmetadata', go, { once: true });
+            v.addEventListener('error', () => resolve(false), { once: true });
+          }
+        });
+      }
     };
     current = ctrl;
 
     // wallpaper source (preferred) → else legacy portrait composed onto a virtual wallpaper
     const wp = cfg.wallpaper || null;
     const src = (wp && wp.src) || cfg.character || '';
+    // stills only: the wallpaper is always a picture here (its motion lives in the backdrop layer, never in the engine)
     Promise.race([
       Promise.all([loadImage(src), introSrc ? loadImage(introSrc).catch(() => null) : Promise.resolve(null)]),
       new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3500))
@@ -773,6 +882,8 @@
         perfGeo = g2;
         pg.imageSmoothingQuality = 'high';
         pg.drawImage(introImg, g2.x, g2.y, g2.w, g2.h);
+        introPoster = introImg;
+        perfPaint = srcEl => { try { pg.drawImage(srcEl, g2.x, g2.y, g2.w, g2.h); } catch (_) {} };
         const fN2 = ii.focus && Number.isFinite(ii.focus.x) ? { x: clamp(ii.focus.x), y: clamp(ii.focus.y) } : { x: 0.5, y: 0.4 };
         focus = toScreenIn(g2, fN2);
         A = toScreenIn(g2, (ii.anchor && Number.isFinite(ii.anchor.x)) ? ii.anchor : (sig.anchors(fN2).a || fN2));
@@ -1037,6 +1148,7 @@
         const leadX = lerp(0, W + CW, bE), trailX = leadX - CW;
         const oldVisible = !bridge || t < bs || leadX < W;
         if (!oldVisible) {
+          curtainCovered = true;
           drawNewScene(t, bs, be, handoffAt, handoffEnd);
           root.style.opacity = hp > 0 ? String(1 - E.inOutSine(hp)) : '';
           return hp;
@@ -1197,21 +1309,29 @@
 
       root.dataset.beat = 'void';
       startedAt = performance.now();
+      // deterministic frame access for capture tools; with an intro clip it waits for the matching video frame
+      ctrl.render = t => (introVideoFn && perfPaint ? ctrl.seekMedia(t).then(() => frame(t)) : frame(t));
       if (opts.freezeAt != null) {
-        frame(Number(opts.freezeAt) || 0);
+        const ft = Number(opts.freezeAt) || 0;
+        frame(ft);
+        if (introVideoFn && perfPaint && ft >= C.reveal) ctrl.seekMedia(ft).then(ok => { if (ok && !aborted) frame(ft); });
         return;
       }
       const tick = () => {
         if (aborted) return;
-        const hp = frame(nowT());
+        const t = nowT();
+        mediaStep(t);
+        const hp = frame(t);
+        // the curtain now hides the performance completely: hand the decoder back right away
+        if (curtainCovered && media.size) releaseMedia();
         if (hp >= 1) { finish(); return; }
         raf = requestAnimationFrame(tick);
       };
       raf = requestAnimationFrame(tick);
-      ctrl.render = t => frame(t); // deterministic frame access for capture tools
     }
 
     function runReduced(wpC) {
+      releaseMedia();
       out.setTransform(1, 0, 0, 1, 0, 0);
       out.drawImage(wpC, 0, 0);
       root.dataset.beat = 'title';

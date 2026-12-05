@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>帘影流光 · 实时预览</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #120d1c;
+      color: #f7f1ff;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", "Microsoft YaHei", sans-serif;
+    }
+    .app-shell {
+      position: relative;
+      z-index: 10;
+      display: flex;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+    }
+    .sidebar {
+      width: 240px;
+      height: 100%;
+      background: rgba(13, 9, 21, 0.82);
+      border-right: 1px solid rgba(239, 184, 98, 0.16);
+      backdrop-filter: blur(18px);
+      padding: 20px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      pointer-events: auto;
+    }
+    .brand {
+      font-size: 18px;
+      font-weight: 700;
+      color: #f7f1ff;
+      letter-spacing: 0.04em;
+    }
+    .nav-pill {
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      color: #d5cae8;
+      background: rgba(191, 174, 255, 0.08);
+      border: 1px solid rgba(239, 184, 98, 0.16);
+    }
+    .nav-item {
+      padding: 7px 10px;
+      font-size: 12.5px;
+      color: #a597bd;
+    }
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      padding: 24px;
+    }
+    .topbar {
+      position: absolute;
+      top: 16px;
+      right: 20px;
+      display: flex;
+      gap: 10px;
+      pointer-events: auto;
+    }
+    .btn {
+      height: 32px;
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(239, 184, 98, 0.45);
+      background: rgba(27, 20, 41, 0.78);
+      color: #f3c77a;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(12px);
+      transition: background 0.2s, transform 0.15s;
+    }
+    .btn:hover { background: rgba(239, 184, 98, 0.22); }
+    .btn:active { transform: scale(0.97); }
+    .btn-primary {
+      background: #efb862;
+      color: #1b1206;
+      border-color: #efb862;
+    }
+    .btn-primary:hover { background: #f6c97f; }
+    .greeting {
+      font-size: 26px;
+      font-weight: 600;
+      color: #f7f1ff;
+      text-shadow: 0 2px 16px rgba(0, 0, 0, 0.45);
+      margin-bottom: 22px;
+      letter-spacing: 0.03em;
+    }
+    .composer-box {
+      width: min(620px, 76vw);
+      background: rgba(26, 19, 40, 0.78);
+      border: 1px solid rgba(239, 184, 98, 0.34);
+      border-radius: 18px;
+      padding: 16px 18px;
+      backdrop-filter: blur(18px);
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.42);
+      pointer-events: auto;
+    }
+    .composer-placeholder {
+      font-size: 14px;
+      color: #a597bd;
+      margin-bottom: 18px;
+    }
+    .composer-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: #d5cae8;
+    }
+    .send-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: #efb862;
+      color: #1b1206;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">千问</div>
+      <div class="nav-pill">+ 新对话</div>
+      <div class="nav-item">帘影流光 · 动态壁纸预览</div>
+      <div class="nav-item">开场视频 · 幕帘回眸</div>
+      <div class="nav-item">动态壁纸 · 持扇循环</div>
+    </aside>
+    <main class="main" id="qw-chat-content">
+      <div class="topbar">
+        <button class="btn btn-primary" id="replay-btn">重播开场特效</button>
+      </div>
+      <div class="greeting">✦ 千问，你的工作助理</div>
+      <div class="composer-box" data-chat-input-shell="true">
+        <div class="composer-placeholder">有什么可以帮你的，或上传文件…</div>
+        <div class="composer-footer">
+          <span>模型 · 帘影流光 (3.7s 动态壁纸)</span>
+          <span class="send-dot">↑</span>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script src="../extension/src/mediaRegistry.js"></script>
+  <script src="../extension/src/engines/ambientEngine.js"></script>
+  <script src="../extension/src/engines/introEngine.js"></script>
+  <script src="../extension/src/backdropLayer.js"></script>
+  <script>
+    (async function () {
+      const resp = await fetch('../extension/skins/07-velvet-veil/skin.json');
+      const skin = await resp.json();
+      const resolveUrl = rel => '../extension/skins/07-velvet-veil/' + String(rel || '').replace(/^\.?\//, '');
+      const settings = {
+        enabled: true,
+        particlesEnabled: true,
+        clickEffects: true,
+        parallaxEnabled: true,
+        motionWallpaperEnabled: true
+      };
+
+      const bd = window.__QWEN_SKIN_BACKDROP__;
+      // posters come from assets.wallpaper / introImage; the clips (wallpaperVideo / introVideo) are served as plain files here
+      bd.setMediaResolver(resolveUrl);
+      bd.apply(skin, skin.defaults, settings, resolveUrl);
+
+      function runIntro() {
+        bd.playIntro(skin, resolveUrl, {
+          onDone: () => {}
+        });
+      }
+
+      document.getElementById('replay-btn').addEventListener('click', runIntro);
+      runIntro();
+    })();
+  </script>
+</body>
+</html>

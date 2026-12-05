@@ -8,6 +8,7 @@
   - `extension/manifest.json`
   - `extension/background.js`
   - `extension/src/storage.js`
+  - `extension/src/mediaRegistry.js`（`__QWEN_SKIN_MEDIA__`：视频登记 / 释放 / 媒体分片 URL 映射）
   - `extension/src/tokenEngine.js`
   - `extension/src/backdropLayer.js`
   - `extension/src/content.js`
@@ -113,6 +114,38 @@
 }
 ```
 
+### `assets` 槽位
+
+| 槽位 | 类型 | 说明 |
+|---|---|---|
+| `wallpaper` | 图片（PNG / JPEG / WebP） | 宽屏主题壁纸，推荐 2560×1440；开场最后一帧落在它上面 |
+| `introImage` | 图片 | 可选，开场专用画面（配合 `intro.bridge` 帘幕转场到壁纸） |
+| `introPortrait` | 图片 | 旧版兜底立绘，仅在没有壁纸时使用 |
+| `mascotChibi` / `mascotFullbody` | 透明 PNG | 右下角挂件 |
+| `wallpaperVideo` | MP4（H.264） | 可选，**仅内置皮肤**：无缝循环的动态壁纸，必须同时提供 `wallpaper` 作为它的第 0 帧海报 |
+| `introVideo` | MP4（H.264） | 可选，**仅内置皮肤**：开场显影段视频，必须同时提供 `introImage` 作为它的第 0 帧海报 |
+
+图片槽位里只能放图片（构建门禁按文件头魔数校验，MP4 写进图片槽位会被拦下）；媒体类型只由槽位名决定，运行时不按扩展名或 MIME 嗅探。
+
+### 动态素材（仅内置皮肤）
+
+- **成对规则**：`wallpaperVideo` ↔ `wallpaper`、`introVideo` ↔ `introImage`。视频槽位不能单独存在，海报与视频像素尺寸必须相同（同一套 `focus` / `anchor` / `crops` / `wallpaperFocus` 坐标同时适用）。
+- **海报 = 第 0 帧**：海报必须由 `node scripts/encode-motion.mjs` 从**编码后的**视频第 0 帧导出（bt709 限定范围 → JPEG bt601 全范围的正确色彩矩阵），并写入 `assets/motion.lock.json`：`{ "<视频槽位>": { "video": sha256, "poster": sha256, "frame": 0, "tool": 1 } }`。构建与质检只比对 sha256（不依赖 ffmpeg），手动替换其中任何一个文件都会失败。
+  - `encode <源视频> --slot wallpaper|intro --out-dir skins/<id>/assets`：2-pass 重编码，并自动导出海报、重算 lock
+  - `poster <视频> --slot wallpaper|intro`：只导出海报
+  - `lock <皮肤目录>`：只重算 lock
+  - 取景重构（缩放、移位、延展背景）是一次性美术处理，在 encode 之前单独完成。
+- **编码规格**：H.264 High（`avc1`，8bit 4:2:0）、**限定范围** + bt709（SPS VUI 与容器 `colr` 都标注 primaries / transfer / matrix = bt709）、≤ 2560×1440、单 GOP（`stss` 只有第 0 帧一个关键帧）、`+faststart`（moov 在 mdat 之前）、无音轨、首尾帧可无缝循环；门禁解析 avcC/SPS、colr、stss 逐项校验，全范围（yuvj）或非 bt709 矩阵直接拒绝；体积 `wallpaperVideo` ≤ 4 MB、`introVideo` ≤ 2 MB（参考：壁纸 2560×1440 3 Mbps、开场 1920×1080 2.5 Mbps）。不使用 HEVC（Chromium 无软件兜底）或全范围 yuvj420p。
+- **交付**：海报照常内联在主注入包里，刷新时壁纸同步出现；视频不进主包，由守护进程在主包之后通过同一条短连接注入「媒体分片」，在页面里转成 `blob:` URL（`__QWEN_SKIN_MEDIA__.urls`）后派发 `qw-skin-media-ready`。独立设置窗口不注入媒体分片。分片未到或失败时整套皮肤退化为静态海报。
+- **运行时语义**：
+  - 背景视频叠在海报之上，真正开始播放后才淡入；视频出错、被关闭或不满足条件时回到海报。
+  - 开场期间背景视频停在第 0 帧（= 海报 = 开场落点），交接淡出结束后才从 0 起播。
+  - 开场视频在显影（reveal）时从第 0 帧起播一次、跟随 `timeScale` 调速、播完停在最后一帧，帘幕完全遮住后立即释放；到点击闪光（glint）仍未就绪则整场使用海报。勾线、残影、四连闪都基于海报（第 0 帧）。
+  - `prefers-reduced-motion`、设置项 `motionWallpaperEnabled: false`、壁纸模糊 ≥ 6px 时不创建播放器（已有的会释放解码器）；页面隐藏时暂停，可见后继续；窗口失焦不暂停。
+  - 掉帧看门狗：每 10s 采样 `getVideoPlaybackQuality()`，连续两个窗口掉帧率 > 15% 时本会话改用海报。
+  - 关闭皮肤 / 切原版 / `⌘⇧0` / 实时卸载都会释放解码器（`pause` → 移除 `src` → `load()`）并在卸载时 revoke 全部 `blob:` URL。
+- **便携皮肤包（`.qwskin.zip`）忽略这两个槽位**：导入时只认图片槽位，导出内置皮肤时只带海报图片，得到一个完整可用的静态皮肤包。
+
 ### `intro` 字段（开场 v2 ·「终帧即壁纸」）
 
 | 字段 | 说明 |
@@ -152,6 +185,7 @@ const DEFAULT_SETTINGS = {
   clickEffects: true,             // 点击鼠标粒子/光波反馈动效（可独立开关！）
   particlesEnabled: true,         // 环境悬浮粒子与光标拖尾（可独立开关！）
   parallaxEnabled: true,          // 2.5D 背景视差与轻呼吸（可独立开关！）
+  motionWallpaperEnabled: true,   // 动态壁纸：带 wallpaperVideo / introVideo 的皮肤播放循环背景与开场视频；关闭后使用静态海报
   showEntryButton: true,          // 是否在千问界面内显示换肤设置入口按钮
   perSkinOverrides: {}            // { [skinId]: { wpOpacity, wpBlur, surfaceOpacity, scrimOpacity, wpPosX, radiusStyle, mascotMode, mascotOpacity, accent } }
 };

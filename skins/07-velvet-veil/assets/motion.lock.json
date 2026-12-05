@@ -1,0 +1,14 @@
+{
+  "wallpaperVideo": {
+    "video": "18e0e9b4534b7a280b94d12ffc2cc9fe650bf74224218cef43a4f18cde8af582",
+    "poster": "11ae1b8c62ad5438433f68bbace02f003248d1131d48c57619a993e6eb3d4d2a",
+    "frame": 0,
+    "tool": 1
+  },
+  "introVideo": {
+    "video": "7c4a9f27542fad2da169ffb348de27046a374d0420d1c257b3fd46139b16f7ab",
+    "poster": "45049b08150f3167d8e8cfd654501cc9d7d0d9190db25aaa4858664826d191e8",
+    "frame": 0,
+    "tool": 1
+  }
+}
