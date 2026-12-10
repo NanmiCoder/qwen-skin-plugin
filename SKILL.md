@@ -28,7 +28,7 @@ description: 为千问桌面端（macOS / Windows / Linux）一键安装「千�
 - `~/.qianwen-skins/extension/`（7 套皮肤运行时与资产，供桌面端 CDP 引擎加载）
 - `~/.qianwen-skins/cdp-daemon.mjs`（零依赖 CDP 桌面注入与自检守护进程）
 - 对应平台的纯英文一键启动器（macOS `launch-qianwen-skin.command` / Windows `launch-qianwen-skin.bat` / Linux `launch-qianwen-skin.sh`）
-- **自动换肤后台守护**（JSON 中 `autostart.ok: true`）：macOS `~/Library/LaunchAgents/com.qianwen-skins.watcher.plist`、Windows `HKCU\…\Run\QianwenSkinWatcher`、Linux `~/.config/autostart/qianwen-skin-watcher.desktop`。用户之后从 Dock / 启动台 / 开始菜单 / 开机自启正常打开千问，守护会在千问刚启动时把它平滑重开为换肤模式并注入，**无需每次运行启动器**；已运行一段时间的千问不会被打断。不需要时加 `--no-autostart` 安装，或执行 `node ~/.qianwen-skins/cdp-daemon.mjs --autostart=off`
+- **自动换肤后台守护**（JSON 中 `autostart.ok: true`）：macOS `~/Library/LaunchAgents/com.qianwen-skins.watcher.plist`、Windows `HKCU\…\Run\QianwenSkinWatcher`、Linux `~/.config/autostart/qianwen-skin-watcher.desktop`。Windows 安装器为当前用户的千问快捷方式和已有登录启动项预置换肤参数；请展示 `autostart.shortcuts` 中的入口，有公共图标时请使用个人的「千问 (皮肤)」。守护只连接已开启换肤端口的千问，直接打开原始 EXE 会保持原版。macOS / Linux 守护在千问刚启动时重开为换肤模式，**无需每次运行启动器**；已运行一段时间的千问不会被打断。不需要时加 `--no-autostart` 安装，或执行 `node ~/.qianwen-skins/cdp-daemon.mjs --autostart=off`
 
 > 若返回 JSON 中 `"nodeAvailable": false`，请明确告知用户：千问桌面端 CDP 引擎需要 Node.js 18+（安装 Node.js 18+ 或先启动一次千问工作助理以自动就位内置 Node 后重试）。
 

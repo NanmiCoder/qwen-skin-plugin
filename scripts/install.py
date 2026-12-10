@@ -369,9 +369,10 @@ rmdir "$BASE_DIR" 2>/dev/null || true
             'echo [Qwen Skin] Unloading skin from live Qianwen and stopping background daemon...',
             'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v QianwenSkinWatcher /f >nul 2>&1',
             'if defined NODE_BIN if exist "%DAEMON_JS%" "%NODE_BIN%" "%DAEMON_JS%" --teardown --purge-data --port=%QW_SKIN_CDP_PORT%',
+            'if exist "%BASE_DIR%\\windows-launch-entries.ps1" powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%BASE_DIR%\\windows-launch-entries.ps1" -Mode Remove >nul',
             f'if exist "%BASE_DIR%\\{ext_name}" rmdir /S /Q "%BASE_DIR%\\{ext_name}"',
             'if exist "%BASE_DIR%\\repo\\SKILL.md" rmdir /S /Q "%BASE_DIR%\\repo"',
-            'del /F /Q "%BASE_DIR%\\cdp-daemon.mjs" "%BASE_DIR%\\cdp-daemon.pid" "%BASE_DIR%\\cdp-daemon.log" "%BASE_DIR%\\daemon-state.json" "%BASE_DIR%\\install-info.json" "%BASE_DIR%\\update-check.json" "%BASE_DIR%\\state.json" "%BASE_DIR%\\watcher.pid" "%BASE_DIR%\\watcher.log" "%BASE_DIR%\\watcher.log.1" "%BASE_DIR%\\watcher.vbs" "%BASE_DIR%\\launch-qianwen-skin.bat" 2>nul',
+            'del /F /Q "%BASE_DIR%\\cdp-daemon.mjs" "%BASE_DIR%\\cdp-daemon.pid" "%BASE_DIR%\\cdp-daemon.log" "%BASE_DIR%\\daemon-state.json" "%BASE_DIR%\\install-info.json" "%BASE_DIR%\\update-check.json" "%BASE_DIR%\\state.json" "%BASE_DIR%\\watcher.pid" "%BASE_DIR%\\watcher.log" "%BASE_DIR%\\watcher.log.1" "%BASE_DIR%\\watcher.vbs" "%BASE_DIR%\\windows-launch-entries.ps1" "%BASE_DIR%\\launch-qianwen-skin.bat" 2>nul',
             'echo [Qwen Skin] Completely uninstalled! Qianwen Desktop is untouched and restored to native.',
             'if /I not "%~1"=="--no-pause" pause',
             'start "" /MIN cmd /c "ping -n 2 127.0.0.1 >nul & del /F /Q "%~f0" >nul 2>&1 & rmdir "%BASE_DIR%" >nul 2>&1"',
@@ -474,10 +475,13 @@ def main() -> None:
                     [node_bin, str(daemon_for_teardown), "--teardown", "--purge-data", f"--port={args.port}", "--json"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    timeout=8,
+                    timeout=45,
                 )
             except Exception:
                 pass
+        if SYSTEM == "windows" and not node_bin:
+            _sp_run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                     str(SOURCE_DAEMON.with_name("windows-launch-entries.ps1")), "-Mode", "Remove"], check=True)
         stop_daemon_pid(base / "watcher.pid")
         stop_daemon_pid(base / "cdp-daemon.pid")
         if base != DEFAULT_BASE:
@@ -493,7 +497,7 @@ def main() -> None:
             "watcher.pid",
             "watcher.log",
             "watcher.log.1",
-            "watcher.vbs",
+            "watcher.vbs", "windows-launch-entries.ps1",
             "launch-qianwen-skin.command",
             "launch-qianwen-skin.bat",
             "launch-qianwen-skin.sh",
@@ -521,6 +525,8 @@ def main() -> None:
     base.mkdir(parents=True, exist_ok=True)
     daemon_dst = base / "cdp-daemon.mjs"
     shutil.copy2(SOURCE_DAEMON, daemon_dst)
+    if SYSTEM == "windows":
+        shutil.copy2(SOURCE_DAEMON.with_name("windows-launch-entries.ps1"), base / "windows-launch-entries.ps1")
     try:
         daemon_dst.chmod(daemon_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     except Exception:
@@ -540,7 +546,7 @@ def main() -> None:
         try:
             r = _sp_run(
                 [node_bin, str(daemon_dst), "--autostart=on", f"--port={args.port}", f"--ext-dir={target}", "--json"],
-                capture_output=True, text=True, timeout=20,
+                capture_output=True, encoding="utf-8", timeout=45,
             )
             autostart = json.loads((r.stdout or "").strip() or "{}") or autostart
         except Exception as exc:  # noqa: BLE001
@@ -593,8 +599,10 @@ def main() -> None:
         if status_cmd:
             print(f"✓ 注入状态自检命令: {status_cmd}")
         if autostart.get("ok"):
-            print(f"✓ 自动换肤已开启（{autostart.get('method')}）：以后正常打开千问就有皮肤，卸载或在皮肤设置里关闭即停止")
-        for w in warnings:
+            print(f"✓ 自动换肤已开启（{autostart.get('method')}）：以后从配置的入口打开千问即可加载皮肤")
+        for link in autostart.get("shortcuts", []):
+            print(f"✓ 换肤快捷方式: {link}")
+        for w in warnings + autostart.get("warnings", []):
             print(f"⚠ {w}")
 
 

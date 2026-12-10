@@ -182,6 +182,25 @@ function check(scn, cond, msg, data) {
 const scenarios = [];
 const scenario = (name, fn) => scenarios.push({ name, fn });
 
+scenario('cold-start-theme-observer', async s => {
+  await freshPage();
+  await ev(`(() => {
+    const html = document.documentElement;
+    window.nativeThemeWrites = 0;
+    const observer = new MutationObserver(() => {
+      if (html.getAttribute('data-theme') === 'light') return;
+      if (++window.nativeThemeWrites >= 100) observer.disconnect();
+      html.setAttribute('data-theme', 'light');
+    });
+    observer.observe(html, { attributes: true, attributeFilter: ['data-theme'] });
+  })()`);
+  await injectMain();
+  await sleep(700);
+  const ready = await ev(`!!document.getElementById('qw-skin-entry-host') && !!document.getElementById('qw-skin-backdrop-host')`);
+  const writes = await ev('window.nativeThemeWrites');
+  check(s, ready && writes > 0 && writes < 10, '宿主反复还原主题时，主页面仍可响应并完成换肤', { ready, writes });
+});
+
 scenario('boot-intro', async s => {
   await freshPage({ introOnBoot: true });
   await injectMain();

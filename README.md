@@ -44,7 +44,7 @@ https://github.com/user-attachments/assets/94430513-edfe-47cb-a3a2-5a93f6d70643
 > [!TIP]
 > 千问会自动按 [`SKILL.md`](./SKILL.md) 与 [`AGENTS.md`](./AGENTS.md) 将插件部署到 `~/.qianwen-skins/`，**不触碰** `Qianwen.app` / `Qianwen.exe` 内部签名文件，尽量减少官方更新带来的影响。
 >
-> **装一次，一直生效**：安装时会注册一个轻量后台守护（macOS LaunchAgent / Windows 登录启动项 / Linux XDG autostart）。之后无论从 Dock、启动台、开始菜单还是开机自启正常打开千问，都会自动带上皮肤，不用每次再点启动器。在皮肤设置里关掉皮肤（或按 `⌘⇧0`），下次打开就保持原版；想恢复，再运行一次启动器。卸载时这个守护会一并移除。
+> **装一次，一直生效**：安装时会注册一个轻量后台守护（macOS LaunchAgent / Windows 登录启动项 / Linux XDG autostart）。macOS / Linux 正常打开千问即自动换肤。Windows 从安装器配置的千问快捷方式或已有的千问登录启动项打开，首次启动进程便会加载皮肤。在皮肤设置里关掉皮肤（或按 `⌘⇧0`），下次打开就保持原版；想恢复，再运行一次启动器。卸载时这个守护会一并移除。
 
 ### 手动安装（按平台展开）
 
@@ -85,6 +85,8 @@ node ~/.qianwen-skins/cdp-daemon.mjs --status --json
 <summary><strong>Windows 手动安装（PowerShell 推荐 / CMD）</strong></summary>
 
 > 一键启动器 `launch-qianwen-skin.bat` 采用纯 ASCII + CRLF + `%~dp0` 相对路径解析，**完整兼容中文用户名与含空格路径**；PowerShell 安装脚本无需预装 Node.js 亦可直接部署。
+
+Windows 安装器会配置当前用户已有的千问桌面、开始菜单和任务栏快捷方式。若桌面或开始菜单只有公共图标，安装器会创建个人快捷方式 **千问 (皮肤)**。安装结果的 `autostart.shortcuts` 列出了可用入口。直接双击原始 EXE、使用未配置的公共图标或外部链接冷启动时，千问保持原版。若千问已在托盘运行，请先右键退出，再从换肤快捷方式打开。卸载会还原参数并移除插件创建的快捷方式。
 
 #### 方式一：PowerShell（推荐）
 

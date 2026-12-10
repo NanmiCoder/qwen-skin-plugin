@@ -38,6 +38,8 @@
   let activeTuning = null;
   let shellObserver = null;
   let themeAttrObserver = null;
+  let themeAttrTimer = 0;
+  let lastThemeRepair = 0;
   let shellTimer = 0;
   let shellFollowupTimer = 0;
   let resizeHandler = null;
@@ -1833,7 +1835,15 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
     if (!html || themeAttrObserver) return;
     themeAttrObserver = new MutationObserver(mutations => {
       if (!activeSkin) return;
-      enforceThemeAttrs();
+      // Qianwen's new-tab renderer also observes these attributes. Writing from both
+      // observers in the same microtask checkpoint can starve rendering and CDP.
+      if (!themeAttrTimer && Date.now() - lastThemeRepair > 500) {
+        themeAttrTimer = setTimeout(() => {
+          themeAttrTimer = 0;
+          lastThemeRepair = Date.now();
+          enforceThemeAttrs();
+        }, 100);
+      }
       for (const m of mutations) {
         if (m.attributeName === 'data-active-surface') {
           scheduleInteractionScan();
@@ -1848,6 +1858,9 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
   }
 
   function stopThemeAttrObserver() {
+    clearTimeout(themeAttrTimer);
+    themeAttrTimer = 0;
+    lastThemeRepair = 0;
     if (themeAttrObserver) {
       themeAttrObserver.disconnect();
       themeAttrObserver = null;

@@ -419,9 +419,10 @@ rmdir "$BASE_DIR" 2>/dev/null || true
       'echo [Qwen Skin] Unloading skin from live Qianwen and stopping background daemon...',
       'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" /v QianwenSkinWatcher /f >nul 2>&1',
       'if defined NODE_BIN if exist "%DAEMON_JS%" "%NODE_BIN%" "%DAEMON_JS%" --teardown --purge-data --port=%QW_SKIN_CDP_PORT%',
+      'if exist "%BASE_DIR%\\windows-launch-entries.ps1" powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%BASE_DIR%\\windows-launch-entries.ps1" -Mode Remove >nul',
       `if exist "%BASE_DIR%\\${extFolderName}" rmdir /S /Q "%BASE_DIR%\\${extFolderName}"`,
       'if exist "%BASE_DIR%\\repo\\SKILL.md" rmdir /S /Q "%BASE_DIR%\\repo"',
-      'del /F /Q "%BASE_DIR%\\cdp-daemon.mjs" "%BASE_DIR%\\cdp-daemon.pid" "%BASE_DIR%\\cdp-daemon.log" "%BASE_DIR%\\daemon-state.json" "%BASE_DIR%\\install-info.json" "%BASE_DIR%\\update-check.json" "%BASE_DIR%\\state.json" "%BASE_DIR%\\watcher.pid" "%BASE_DIR%\\watcher.log" "%BASE_DIR%\\watcher.log.1" "%BASE_DIR%\\watcher.vbs" "%BASE_DIR%\\launch-qianwen-skin.bat" 2>nul',
+      'del /F /Q "%BASE_DIR%\\cdp-daemon.mjs" "%BASE_DIR%\\cdp-daemon.pid" "%BASE_DIR%\\cdp-daemon.log" "%BASE_DIR%\\daemon-state.json" "%BASE_DIR%\\install-info.json" "%BASE_DIR%\\update-check.json" "%BASE_DIR%\\state.json" "%BASE_DIR%\\watcher.pid" "%BASE_DIR%\\watcher.log" "%BASE_DIR%\\watcher.log.1" "%BASE_DIR%\\watcher.vbs" "%BASE_DIR%\\windows-launch-entries.ps1" "%BASE_DIR%\\launch-qianwen-skin.bat" 2>nul',
       'echo [Qwen Skin] Completely uninstalled! Qianwen Desktop is untouched and restored to native.',
       'if /I not "%~1"=="--no-pause" pause',
       'start "" /MIN cmd /c "ping -n 2 127.0.0.1 >nul & del /F /Q "%~f0" >nul 2>&1 & rmdir "%BASE_DIR%" >nul 2>&1"',
@@ -520,7 +521,7 @@ function main() {
         spawnSync(
           process.execPath,
           [daemonForTeardown, '--teardown', '--purge-data', `--port=${opts.cdpPort}`, '--json'],
-          { stdio: 'ignore', timeout: 8000 }
+          { stdio: 'ignore', timeout: 45000 }
         );
       } catch (_) {}
     }
@@ -539,7 +540,7 @@ function main() {
       'watcher.pid',
       'watcher.log',
       'watcher.log.1',
-      'watcher.vbs',
+      'watcher.vbs', 'windows-launch-entries.ps1',
       'launch-qianwen-skin.command',
       'launch-qianwen-skin.bat',
       'launch-qianwen-skin.sh',
@@ -603,6 +604,7 @@ function main() {
   fs.mkdirSync(baseDir, { recursive: true });
   const daemonTarget = path.join(baseDir, 'cdp-daemon.mjs');
   fs.copyFileSync(SOURCE_DAEMON, daemonTarget);
+  if (PLATFORM === 'win32') fs.copyFileSync(path.join(__dirname, 'windows-launch-entries.ps1'), path.join(baseDir, 'windows-launch-entries.ps1'));
   try { fs.chmodSync(daemonTarget, 0o755); } catch (_) {}
 
   // Version stamp for the settings panel's online update (检查更新 compares it with GitHub main)
@@ -646,7 +648,7 @@ function main() {
     const r = spawnSync(
       process.execPath,
       [daemonTarget, '--autostart=on', `--port=${opts.cdpPort}`, `--ext-dir=${opts.target}`, '--json'],
-      { encoding: 'utf8', timeout: 20000 }
+      { encoding: 'utf8', timeout: 45000 }
     );
     try {
       autostart = JSON.parse(String(r.stdout || '').trim());
@@ -686,7 +688,7 @@ function main() {
       qianwenDesktopRecommended: launcher
         ? [
             autostart.ok
-              ? '已开启自动换肤：之后每次正常打开千问（Dock / 开始菜单 / 开机自启）都会自动带上皮肤，无需再运行启动器'
+              ? '已开启自动换肤（Windows 使用 autostart.shortcuts 中的快捷方式）'
               : `自动换肤未开启（${autostart.error || autostart.method}），每次需运行一键启动器`,
             `首次立即生效：双击或运行一键启动器 ${launcher.launcherPath}`,
             '启动器会自动以零侵入 CDP 换肤模式重启千问桌面端（不改动 Qianwen.app / Qianwen.exe 任何文件）并实时自检确认注入成功',
@@ -722,10 +724,12 @@ function main() {
     console.log(`✓ 一键启动器    : ${launcher.launcherPath}`);
     console.log(`✓ 一键卸载器    : ${launcher.uninstallerPath}`);
     console.log(autostart.ok
-      ? `✓ 自动换肤      : 已开启（${autostart.method}），以后正常打开千问就有皮肤，卸载或在皮肤设置里关闭即停止`
+      ? `✓ 自动换肤      : 已开启（${autostart.method}），以后从配置的入口打开千问即可加载皮肤`
       : `ℹ 自动换肤      : 未开启（${autostart.error || autostart.method}）`);
   }
   console.log('');
+  for (const link of autostart.shortcuts || []) console.log(`✓ 换肤快捷方式  : ${link}`);
+  for (const warning of autostart.warnings || []) console.log(`! ${warning}`);
   console.log('【千问桌面端立即生效（零修改 App · 自动自检）】');
   if (launcher) {
     console.log(`  运行或双击：${launcher.launcherPath}`);
