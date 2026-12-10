@@ -35,10 +35,11 @@ https://github.com/user-attachments/assets/94430513-edfe-47cb-a3a2-5a93f6d70643
 
 ## 一句话安装
 
-无需 `npm install`，仓库已预置零依赖跨平台 CDP 桌面注入引擎（[`scripts/cdp-daemon.mjs`](./scripts/cdp-daemon.mjs)）与浏览器 MV3 扩展包（[`extension/`](./extension/)）。直接复制下面这句话发给 **千问桌面端（工作助理）** 或任意编程 Agent：
+无需 `npm install`，仓库已预置零依赖跨平台 CDP 桌面注入引擎（[`scripts/cdp-daemon.mjs`](./scripts/cdp-daemon.mjs)）与浏览器 MV3 扩展包（[`extension/`](./extension/)）。macOS、Windows 和 Linux 都可以复制下面这段话，发给 **千问桌面端（工作助理）** 或能在本机执行命令的编程 Agent。
 
 ```text
-帮我安装这个仓库里的千问大小姐皮肤，按仓库里的 SKILL.md 自动执行：https://github.com/NanmiCoder/qwen-skin-plugin
+请按仓库里的 SKILL.md 为我的千问桌面端安装千问大小姐皮肤。如果是 Windows，请先检查是否已独立安装 Node.js，缺少时提醒我安装 Node.js LTS。安装后告诉我从哪里打开千问，并在打开后确认主页面已显示皮肤入口和背景。
+https://github.com/NanmiCoder/qwen-skin-plugin
 ```
 
 > [!TIP]
@@ -84,7 +85,7 @@ node ~/.qianwen-skins/cdp-daemon.mjs --status --json
 <details>
 <summary><strong>Windows 手动安装（PowerShell 推荐 / CMD）</strong></summary>
 
-> 一键启动器 `launch-qianwen-skin.bat` 采用纯 ASCII + CRLF + `%~dp0` 相对路径解析，**完整兼容中文用户名与含空格路径**；PowerShell 安装脚本无需预装 Node.js 亦可直接部署。
+> Windows 上请先独立安装 Node.js LTS，供后台换肤使用。一键启动器 `launch-qianwen-skin.bat` 采用纯 ASCII、CRLF 和 `%~dp0` 相对路径，支持中文用户名和含空格的路径。
 
 Windows 安装器会配置当前用户已有的千问桌面、开始菜单和任务栏快捷方式。若桌面或开始菜单只有公共图标，安装器会创建个人快捷方式 **千问 (皮肤)**。安装结果的 `autostart.shortcuts` 列出了可用入口。直接双击原始 EXE、使用未配置的公共图标或外部链接冷启动时，千问保持原版。若千问已在托盘运行，请先右键退出，再从换肤快捷方式打开。卸载会还原参数并移除插件创建的快捷方式。
 
