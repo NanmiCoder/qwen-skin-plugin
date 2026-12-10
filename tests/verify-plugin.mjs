@@ -523,7 +523,7 @@ function checkAntiUpgradeRegression() {
   // Also verify Rule 5 on extension/src/engines/introEngine.js
   const introEnginePath = path.join(EXT_SRC_DIR, 'engines', 'introEngine.js');
   if (fs.existsSync(introEnginePath)) {
-    const introCode = fs.readFileSync(introEnginePath, 'utf8');
+    const introCode = fs.readFileSync(introEnginePath, 'utf8').replace(/\r\n/g, '\n');
     if (!/\.crossOrigin\s*=\s*['"]anonymous['"]/.test(introCode)) {
       violations.push('extension/src/engines/introEngine.js 缺少 im.crossOrigin = "anonymous"（违背契约第 5.5 条）');
     }
@@ -853,11 +853,15 @@ async function checkCdpDesktopDaemon() {
         const bad = mod.pickWinMainProcess('5000||C:\\q\\qianwen.exe|"qianwen.exe"\r\n');
         if (!bad || bad.ageSec <= 25) errors.push('进程存活时长解析失败时必须视为老进程，不得触发重启');
       } else errors.push('cdp-daemon.mjs 缺少 pickWinMainProcess');
-      if (!/'--expect-pid=/.test(daemonSrc) || !/\['\/T', '\/PID', String\(pid\)\]/.test(daemonSrc)) {
-        errors.push('watcher 重启千问必须带 --expect-pid 复核并按 PID 结束进程，不能按映像名杀掉全部千问');
+      if (process.platform === 'win32') {
+        execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+          '-File', path.join(__dirname, 'windows-launch-entries.ps1')], { windowsHide: true, timeout: 30000 });
+        // An old watcher can dispatch a relaunch child while install replaces its daemon script.
+        execFileSync(process.execPath, [daemonPath, '--launch', '--from-watch', '--ext-dir=missing-test-extension'],
+          { windowsHide: true, timeout: 4000 });
       }
       // Uninstall must leave nothing behind and nothing may rebuild ~/.qianwen-skins afterwards
-      for (const needle of ['pluginFilesGoneFor(6000)', 'qw-skin-uninstall-request-v1', 'stopOtherPluginProcesses()', 'wipeSkinHome()', 'removeAutostartEntries()']) {
+      for (const needle of ['pluginFilesGoneFor(6000)', 'qw-skin-uninstall-request-v1', 'stopOtherPluginProcesses()', 'wipeSkinHome()', 'removeAutostartEntries(winEntryScript)']) {
         if (!daemonSrc.includes(needle)) errors.push(`cdp-daemon.mjs 缺少彻底卸载 / 防重建能力: ${needle}`);
       }
       for (const fn of ['function watchLog', 'function spawnDaemonChild', 'function writeDaemonState']) {
@@ -884,7 +888,7 @@ async function checkCdpDesktopDaemon() {
       }
       if (errors.length === 0) {
         details.push('卸载：设置中心一键删除全部文件与自启、所有插件进程按命令行清理、文件被删后守护自行退出且不重建目录');
-        details.push('Windows：子进程全部隐藏控制台、QianwenApp 目录与注册表兜底、主进程按最早启动选取、按 PID 复核后重启');
+        details.push('Windows：启动入口预置换肤端口，守护只连接千问监听端口；旧版守护派发的重启请求失效');
         details.push('主千问页零常驻页面级 CDP WS + 浏览器级 Target.setDiscoverTargets 刷新自愈策略校验通过');
         details.push('持久换肤 watcher：自启注册/卸载对称、purge 先注销自启、开关只读隐藏同源页、零写入千问本体');
       }

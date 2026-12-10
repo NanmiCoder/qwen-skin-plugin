@@ -12,8 +12,8 @@
  *   node scripts/cdp-daemon.mjs --once     Inject once into running CDP Qianwen, verify live DOM, and exit
  *   node scripts/cdp-daemon.mjs --status   Check live CDP & DOM injection status without launching anything
  *   node scripts/cdp-daemon.mjs --watch    Resident watcher (LaunchAgent / HKCU Run / XDG autostart): whenever the user
- *                                          opens Qianwen normally (Dock / Start menu / login item), re-open it with CDP
- *                                          and inject the skin — the skin persists until uninstall or switched off
+ *                                          opens Qianwen, attach to its CDP listener. Windows shortcuts supply the
+ *                                          port at startup; macOS and Linux may relaunch a freshly opened app.
  *   node scripts/cdp-daemon.mjs --autostart=on|off   Register / remove the watcher autostart entry
  *
  * Options:
@@ -347,6 +347,10 @@ function openRawWebSocket(wsUrl, timeoutMs = 4000) {
 
     socket.on('close', () => {
       clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        reject(new Error('WebSocket closed before upgrade'));
+      }
       for (const fn of handlers.close) fn();
     });
   });
@@ -1213,15 +1217,16 @@ function writeUserState(patch) {
   } catch (_) {}
 }
 
-function isPidOwnedByDaemon(pid) {
+function isPidOwnedByDaemon(pid, cdpPort = 0) {
   try {
     if (process.platform === 'win32') {
       const out = execFileSync(
         'powershell',
-        ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+        ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "Name='node.exe' AND ProcessId=${pid}").CommandLine`],
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500 }
       );
-      return /cdp-daemon\.mjs/i.test(out);
+      const port = /--port=(\d+)/.exec(out);
+      return /cdp-daemon\.mjs/i.test(out) && !/--watch\b/.test(out) && (!cdpPort || !port || Number(port[1]) === cdpPort);
     }
     const out = execFileSync('ps', ['-p', String(pid), '-o', 'command='], {
       encoding: 'utf8',
@@ -1597,10 +1602,11 @@ async function updateRepoViaZip(remoteSha, onBytes) {
   }
 }
 
-async function runUpdateInstaller(commit, source, extDir) {
+async function runUpdateInstaller(commit, source, extDir, cdpPort) {
   const installer = path.join(REPO_DIR, 'scripts', 'install.mjs');
   if (!fs.existsSync(installer)) throw new Error(`更新后的仓库缺少安装器: ${installer}`);
   const args = [installer, '--json', '--no-clipboard'];
+  if (cdpPort) args.push(`--port=${cdpPort}`);
   const defaultExt = path.join(SKIN_HOME, 'extension');
   if (extDir && path.resolve(extDir) !== path.resolve(defaultExt) && path.resolve(extDir).startsWith(path.resolve(SKIN_HOME) + path.sep)) {
     args.push('--target', extDir);
@@ -1623,7 +1629,7 @@ async function runUpdateInstaller(commit, source, extDir) {
 }
 
 // Full check (+ optional apply). onPhase(statusPatch) is called for every visible step.
-export async function performUpdate({ action, extDir, onPhase }) {
+export async function performUpdate({ action, extDir, cdpPort, onPhase }) {
   const local = readLocalBuildInfo(extDir);
   const base = { local: { version: local.version, commit: local.commit, source: local.source } };
   onPhase({ ...base, phase: 'checking' });
@@ -1662,7 +1668,7 @@ export async function performUpdate({ action, extDir, onPhase }) {
     }
   }
   onPhase({ ...checked, phase: 'installing', method });
-  const summary = await runUpdateInstaller(commit, method, extDir);
+  const summary = await runUpdateInstaller(commit, method, extDir, cdpPort);
   // Stamp the result ourselves too: an older installer pulled from GitHub may not write install-info.json
   try {
     const manifest = readJsonFile(path.join(extDir, 'manifest.json')) || {};
@@ -1702,6 +1708,9 @@ async function runStatus(opts) {
     pages: []
   };
   try {
+    if (process.platform === 'win32' && !(await windowsCdpOwner(opts.cdpPort))) {
+      throw new Error(`未检测到千问监听换肤端口 ${opts.cdpPort}`);
+    }
     const targets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 2000);
     result.cdpReachable = true;
     const candidates = targets.filter(isCandidateTarget);
@@ -1860,7 +1869,9 @@ async function runTeardown(opts) {
 }
 
 async function runResident(opts) {
-  const { server, port: assetPort } = await startAssetServer(opts.extDir, opts.assetPort);
+  // A watcher from an older install can still have this child queued during an upgrade.
+  if (process.platform === 'win32' && opts.fromWatch && opts.mode === 'launch') return;
+  const { server, port: assetPort } = await startAssetServer(opts.extDir, opts.assetPort === opts.cdpPort ? 0 : opts.assetPort);
   const assetBaseUrl = `http://127.0.0.1:${assetPort}/`;
   const bundleSource = buildInjectionBundle(opts.extDir, assetBaseUrl);
   const mediaChunk = buildMediaChunk(opts.extDir);
@@ -1887,7 +1898,7 @@ async function runResident(opts) {
       await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/version`, 1200);
       const existingTargets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 1200);
       const hasQwenTarget = Array.isArray(existingTargets) && existingTargets.some(isCandidateTarget);
-      if (hasQwenTarget || isQianwenProcessRunning()) {
+      if (process.platform === 'win32' ? await windowsCdpOwner(opts.cdpPort) : hasQwenTarget || isQianwenProcessRunning()) {
         cdpReady = true;
       } else {
         cleanup();
@@ -1898,6 +1909,11 @@ async function runResident(opts) {
       }
     } catch (_) {}
 
+    // A shortcut may have started Qianwen with the right switch milliseconds before the launcher.
+    // The listener comes up later. Let the resident loop wait for it without closing that process.
+    if (!cdpReady && process.platform === 'win32') {
+      cdpReady = findQianwenMainProcess(true)?.port === opts.cdpPort;
+    }
     if (!cdpReady) {
       const qwBin = findQianwenBinary(opts.binPath);
       if (!qwBin) {
@@ -1967,6 +1983,7 @@ async function runResident(opts) {
     updateJob = performUpdate({
       action: req.action,
       extDir: opts.extDir,
+      cdpPort: opts.cdpPort,
       onPhase: patch => pushUpdateStatus({ ...meta, ...patch })
     }).then(result => {
       pushUpdateStatus({ ...meta, ...result });
@@ -2070,7 +2087,7 @@ async function runResident(opts) {
             wakeLoop(240);
           } else if (!injectedTargets.has(id) && isCandidateTarget({ type: 'page', url: next.url, webSocketDebuggerUrl: 'ws://placeholder' })) {
             const skipRec = skippedTargets.get(id);
-            if (!skipRec || !skipRec.permanent || skipRec.url !== next.url) {
+            if (!skipRec || skipRec.retryAt !== Infinity || skipRec.url !== next.url) {
               if (skipRec && skipRec.url !== next.url) skippedTargets.delete(id);
               wakeLoop(180);
             }
@@ -2205,6 +2222,9 @@ async function runResident(opts) {
     }
     let targets = null;
     try {
+      if (process.platform === 'win32' && !(await windowsCdpOwner(opts.cdpPort))) {
+        throw new Error('Qianwen CDP listener not ready');
+      }
       targets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 1800);
       hadConnection = true;
       consecutiveMisses = 0;
@@ -2293,7 +2313,7 @@ async function runResident(opts) {
     for (const target of candidates) {
       if (injectedTargets.has(target.id)) continue;
       const skipRec = skippedTargets.get(target.id);
-      if (skipRec && skipRec.url === target.url && skipRec.permanent) continue;
+      if (skipRec && skipRec.url === target.url && Date.now() < skipRec.retryAt) continue;
       let sharedCli = null;
       try {
         // Single short-lived socket for probe + inject (closes immediately on main pages!)
@@ -2314,8 +2334,8 @@ async function runResident(opts) {
           skippedTargets.set(target.id, {
             url: target.url,
             misses: nextMisses,
-            // Only permanently skip after page finishes loading & fails 5 consecutive probes (prevents cold-boot race)
-            permanent: isKillSwitch || nextMisses >= 5
+            // A cold newtab can finish loading before Qianwen hydrates its root, without changing URL or title.
+            retryAt: isKillSwitch ? Infinity : nextMisses >= 5 ? Date.now() + 10000 : 0
           });
           if (!isKillSwitch && preDom && preDom.readyState && preDom.readyState !== 'complete') {
             wakeLoop(280);
@@ -2334,7 +2354,7 @@ async function runResident(opts) {
           }
           sharedCli.close();
           sharedCli = null;
-          injectedTargets.set(target.id, preDom);
+          if (isSettingsTarget(target) || isPageReadyForStatus(preDom)) injectedTargets.set(target.id, preDom);
           if (!isSettingsTarget(target) && typeof preDom.skinEnabled === 'boolean') {
             writeUserState({ enabled: preDom.skinEnabled });
           }
@@ -2365,7 +2385,7 @@ async function runResident(opts) {
         const { status, client } = await injectWithClient(sharedCli, target, targetBundle, keepOpen, mediaChunk);
         sharedCli = null;
         if (status && status.injected) {
-          injectedTargets.set(target.id, status);
+          if (isSettingsTarget(target) || isPageReadyForStatus(status)) injectedTargets.set(target.id, status);
           if (!isSettingsTarget(target) && typeof status.skinEnabled === 'boolean') {
             writeUserState({ enabled: status.skinEnabled });
           }
@@ -2390,16 +2410,8 @@ async function runResident(opts) {
           syncDaemonStateFile();
         } else {
           if (client) client.close();
-          // Never permanently blacklist an eligible Qianwen target on a transient mid-reload miss!
-          const stillEligible = isEligibleProbedTarget(target, status);
-          const prevMisses = skipRec && skipRec.url === target.url ? skipRec.misses : 0;
-          const nextMisses = prevMisses + 1;
-          if (stillEligible && nextMisses < 6) {
-            skippedTargets.set(target.id, { url: target.url, misses: nextMisses, permanent: false });
-            wakeLoop(320);
-          } else {
-            skippedTargets.set(target.id, { url: target.url, misses: nextMisses, permanent: !stillEligible });
-          }
+          // Navigation can replace the document between evaluating the bundle and verifying it.
+          wakeLoop(320);
         }
       } catch (err) {
         if (sharedCli) {
@@ -2455,12 +2467,33 @@ async function runResident(opts) {
 //
 // Chromium-based Qianwen only opens its DevTools port when started with --remote-debugging-port, and it is a
 // single-instance app (a 2nd launch just focuses the 1st). So "skin on every normal launch" works like this:
-//   user opens Qianwen from Dock / Start menu / login item  ->  watcher sees a *fresh* main process without the
+//   macOS/Linux user opens Qianwen -> watcher sees a *fresh* main process without the
 //   port (age <= FRESH_LAUNCH_SEC)  ->  graceful SIGTERM + relaunch with the port  ->  resident daemon injects.
 // A Qianwen that has already been running for a while is never restarted (the user may be mid-conversation).
 // Nothing inside Qianwen.app / Qianwen.exe is ever touched.
 
 const FRESH_LAUNCH_SEC = 25;
+
+// On Windows the shortcut supplies the port at cold start. Validate the actual listener before attaching,
+// including after a fast app restart or a port collision with an ordinary Chromium browser.
+let verifiedWinBrowser = { url: '', pid: 0 };
+async function windowsCdpOwner(port) {
+  try {
+    const version = await httpGetJson(`http://127.0.0.1:${port}/json/version`, 1000);
+    const url = version?.webSocketDebuggerUrl;
+    if (!url) return 0;
+    if (url === verifiedWinBrowser.url) return verifiedWinBrowser.pid;
+    const rows = execFileSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8', timeout: 4000 });
+    for (const line of rows.split(/\r?\n/)) {
+      const [proto, local, remote, , pid] = line.trim().split(/\s+/);
+      if (proto !== 'TCP' || local !== `127.0.0.1:${port}` || remote !== '0.0.0.0:0' || !/^\d+$/.test(pid)) continue;
+      const task = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 4000 });
+      verifiedWinBrowser = { url, pid: /^"qianwen\.exe",/im.test(task) ? Number(pid) : 0 };
+      return verifiedWinBrowser.pid;
+    }
+  } catch (_) {}
+  return 0;
+}
 
 // The plugin files were deleted (uninstall by hand / by an agent / by our own wipe): every background process must
 // go away quietly — and never recreate ~/.qianwen-skins (logs, pid files, state) behind the user's back.
@@ -2558,12 +2591,12 @@ function findQianwenMainProcess(fresh = false) {
   }
 }
 
-function isResidentDaemonAlive() {
+function isResidentDaemonAlive(cdpPort) {
   try {
     const pid = Number(fs.readFileSync(PID_FILE, 'utf8').trim());
     if (!pid) return false;
     process.kill(pid, 0);
-    return isPidOwnedByDaemon(pid);
+    return isPidOwnedByDaemon(pid, cdpPort);
   } catch (_) {
     return false;
   }
@@ -2603,6 +2636,12 @@ function spawnDaemonChild(args) {
 }
 
 async function runWatch(opts) {
+  // The user may remove the entire installation while the watcher is running.
+  // Keep the shortcut cleanup available until our login item has been removed too.
+  let winEntryScript = '';
+  if (process.platform === 'win32') {
+    try { winEntryScript = fs.readFileSync(path.join(__dirname, 'windows-launch-entries.ps1'), 'utf8'); } catch (_) {}
+  }
   // Newest watcher wins (re-install / login item / LaunchAgent restart never leaves two of us running)
   stopWatcherProcess();
   fs.mkdirSync(SKIN_HOME, { recursive: true });
@@ -2627,7 +2666,7 @@ async function runWatch(opts) {
     await sleep(700);
     if (pluginFilesGoneFor(6000)) {
       // Deleted without the uninstaller: take our own login item with us, then leave without touching the disk
-      removeAutostartEntries();
+      removeAutostartEntries(winEntryScript);
       process.exit(0);
     }
     const st = readUserState();
@@ -2639,8 +2678,10 @@ async function runWatch(opts) {
     if (st.enabled === false) continue; // user switched the skin off: stay out of the way
     if (Date.now() < cooldownUntil) continue;
 
-    const main = findQianwenMainProcess();
-    if (!main) {
+    // Windows is attach-only. A bare exe, deep link, or shared shortcut must never cause a background taskkill.
+    const win = process.platform === 'win32';
+    const main = win ? { pid: await windowsCdpOwner(opts.cdpPort), port: opts.cdpPort } : findQianwenMainProcess();
+    if (!main?.pid) {
       daemonAlive = false;
       continue;
     }
@@ -2648,7 +2689,7 @@ async function runWatch(opts) {
     if (main.port) {
       // Qianwen already has its CDP channel (our relaunch or the one-click launcher): make sure a daemon serves it
       if (Date.now() >= daemonCheckAt) {
-        daemonAlive = isResidentDaemonAlive();
+        daemonAlive = isResidentDaemonAlive(main.port);
         daemonCheckAt = Date.now() + (daemonAlive ? 5000 : 1500);
       }
       if (!daemonAlive) {
@@ -2699,6 +2740,18 @@ function resolveStableNodePath() {
 
 function xmlEscape(v) {
   return String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function updateWindowsLaunchEntries(mode, opts = {}) {
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+    path.join(__dirname, 'windows-launch-entries.ps1'), '-Mode', mode];
+  if (mode === 'Install') {
+    const bin = findQianwenBinary(opts.binPath);
+    if (!bin) return { shortcuts: [], warnings: ['安装千问后，请重新运行皮肤安装器以配置换肤快捷方式。'] };
+    args.push('-QianwenExe', bin, '-Port', String(opts.cdpPort), '-DaemonPath', __filename);
+  }
+  const out = execFileSync('powershell', args, { encoding: 'utf8', timeout: 20000 });
+  return JSON.parse(out.trim());
 }
 
 function registerAutostart(opts) {
@@ -2761,8 +2814,9 @@ ${['/bin/sh', '-c', '[ -f "$1" ] || exit 0; exec "$0" "$@"', nodeBin, ...watchAr
       // UTF-16LE + BOM: wscript reads it as Unicode, so Chinese / spaced Windows user names keep working
       fs.writeFileSync(WIN_WATCH_VBS, '\ufeff' + vbs, 'utf16le');
       execFileSync('reg', ['add', WIN_RUN_KEY, '/v', WIN_RUN_VALUE, '/t', 'REG_SZ', '/d', `wscript.exe "${WIN_WATCH_VBS}"`, '/f'], { stdio: 'ignore', timeout: 5000 });
+      const entries = updateWindowsLaunchEntries('Install', opts);
       spawnDetachedWatcher(nodeBin, watchArgs);
-      return { ok: true, method: 'HKCU Run', path: WIN_WATCH_VBS };
+      return { ok: true, method: 'HKCU Run', path: WIN_WATCH_VBS, ...entries };
     }
     const shq = a => `"${String(a).replace(/(["\\$`])/g, '\\$1')}"`;
     const desktop = `[Desktop Entry]
@@ -2788,7 +2842,7 @@ function spawnDetachedWatcher(nodeBin, watchArgs) {
 }
 
 // Login item only (no state writes): used when the plugin files are already gone
-function removeAutostartEntries() {
+function removeAutostartEntries(winEntryScript = '') {
   try {
     if (process.platform === 'darwin') {
       try { fs.rmSync(LAUNCH_AGENT_PLIST, { force: true }); } catch (_) {}
@@ -2797,6 +2851,10 @@ function removeAutostartEntries() {
     } else if (process.platform === 'win32') {
       try { execFileSync('reg', ['delete', WIN_RUN_KEY, '/v', WIN_RUN_VALUE, '/f'], { stdio: 'ignore', timeout: 5000 }); } catch (_) {}
       try { fs.rmSync(WIN_WATCH_VBS, { force: true }); } catch (_) {}
+      if (winEntryScript) {
+        execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `& {\n${winEntryScript}\n} -Mode Remove`],
+          { stdio: 'ignore', timeout: 20000 });
+      }
     } else {
       try { fs.rmSync(LINUX_AUTOSTART, { force: true }); } catch (_) {}
     }
@@ -2859,6 +2917,7 @@ function unregisterAutostart() {
     } else if (process.platform === 'win32') {
       try { execFileSync('reg', ['delete', WIN_RUN_KEY, '/v', WIN_RUN_VALUE, '/f'], { stdio: 'ignore', timeout: 5000 }); removed.push(`${WIN_RUN_KEY}\\${WIN_RUN_VALUE}`); } catch (_) {}
       if (fs.existsSync(WIN_WATCH_VBS)) { fs.rmSync(WIN_WATCH_VBS, { force: true }); removed.push(WIN_WATCH_VBS); }
+      updateWindowsLaunchEntries('Remove');
     } else if (fs.existsSync(LINUX_AUTOSTART)) {
       fs.rmSync(LINUX_AUTOSTART, { force: true });
       removed.push(LINUX_AUTOSTART);
