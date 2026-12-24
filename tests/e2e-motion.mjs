@@ -186,19 +186,25 @@ scenario('cold-start-theme-observer', async s => {
   await freshPage();
   await ev(`(() => {
     const html = document.documentElement;
+    const attrs = ['data-theme', 'data-theme-actual', 'color-scheme-lock'];
+    for (const key of attrs) html.setAttribute(key, 'light');
     window.nativeThemeWrites = 0;
-    const observer = new MutationObserver(() => {
-      if (html.getAttribute('data-theme') === 'light') return;
-      if (++window.nativeThemeWrites >= 100) observer.disconnect();
-      html.setAttribute('data-theme', 'light');
+    const observer = new MutationObserver(records => {
+      window.nativeThemeWrites += records.length;
+      // Cap the simulated client so a regression fails the test instead of hanging the renderer.
+      if (window.nativeThemeWrites >= 100) observer.disconnect();
+      for (const key of attrs) {
+        if (html.getAttribute(key) !== 'light') html.setAttribute(key, 'light');
+      }
     });
-    observer.observe(html, { attributes: true, attributeFilter: ['data-theme'] });
+    observer.observe(html, { attributes: true, attributeFilter: attrs });
   })()`);
   await injectMain();
-  await sleep(700);
-  const ready = await ev(`!!document.getElementById('qw-skin-entry-host') && !!document.getElementById('qw-skin-backdrop-host')`);
+  await sleep(1900); // Include the delayed 1600 ms shell scan.
+  const ready = await ev(`!!document.getElementById('qw-skin-entry-host') && !!document.getElementById('qw-skin-backdrop-host')
+    && document.documentElement.dataset.qwGround === 'dark' && getComputedStyle(document.documentElement).colorScheme === 'dark'`);
   const writes = await ev('window.nativeThemeWrites');
-  check(s, ready && writes > 0 && writes < 10, '宿主反复还原主题时，主页面仍可响应并完成换肤', { ready, writes });
+  check(s, ready && writes === 0, '客户端保持浅色，深色皮肤生效且不改写原生主题', { ready, writes });
 });
 
 scenario('boot-intro', async s => {

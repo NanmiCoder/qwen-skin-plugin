@@ -6,8 +6,7 @@
    - Synchronizes all 7 parallel Qianwen CSS token namespaces (`--ty-*`,
      `--quark-*`, `--quark-style-*`, `--quark-pc-color-*`, `--color-*`,
      `--qw-code-*` / `--workbench-*` / `--chat-input-glow-*`, `--ant-color-*`)
-   - Preserves and cleanly restores Qianwen's original `data-theme`,
-     `data-theme-actual`, and `color-scheme-lock` attributes
+   - Reads the desktop theme for icon contrast, never writes native theme attributes
    - Softens opaque canvas layout shells via computed-style inspection
      (`softenOpaqueShells()`) with strict card/dialog/artifact guardrails
    - WCAG 2.1 contrast calculator (`computeContrast(skin, tuning)`)
@@ -28,18 +27,9 @@
     soft: { card: '22px', control: '12px' }
   };
 
-  let origThemeSaved = false;
-  let origHtmlTheme = null;
-  let origHtmlThemeActual = null;
-  let origColorSchemeLock = null;
-  let origBootGround = 'light';
-  let origQuarkTheme = null;
   let activeSkin = null;
   let activeTuning = null;
   let shellObserver = null;
-  let themeAttrObserver = null;
-  let themeAttrTimer = 0;
-  let lastThemeRepair = 0;
   let shellTimer = 0;
   let shellFollowupTimer = 0;
   let resizeHandler = null;
@@ -188,38 +178,16 @@
     };
   }
 
-  /* ---------------- Theme Attribute Preservation ---------------- */
-
-  function saveOriginalThemeOnce() {
-    if (origThemeSaved || typeof document === 'undefined') return;
-    origThemeSaved = true;
-    const html = document.documentElement;
-    if (html) {
-      origHtmlTheme = html.getAttribute('data-theme');
-      origHtmlThemeActual = html.getAttribute('data-theme-actual');
-      origColorSchemeLock = html.getAttribute('color-scheme-lock');
-      const inferred = (origHtmlThemeActual || origHtmlTheme || origColorSchemeLock || '').toLowerCase();
-      if (inferred === 'dark') {
-        origBootGround = 'dark';
-      } else if (inferred === 'light') {
-        origBootGround = 'light';
-      } else if (
-        typeof window !== 'undefined' &&
-        window.matchMedia &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches
-      ) {
-        origBootGround = 'dark';
-      } else {
-        origBootGround = 'light';
-      }
-    }
-    const quark = document.querySelector('.quark-root');
-    if (quark) {
-      origQuarkTheme = quark.getAttribute('data-theme');
-    }
+  // Qianwen observes and restores its own theme. Writing those attributes from a
+  // MutationObserver can keep the microtask queue busy forever, blocking the UI.
+  function readNativeGround(html) {
+    const theme = (html.getAttribute('data-theme-actual') || html.getAttribute('data-theme') ||
+      html.getAttribute('color-scheme-lock') || '').toLowerCase();
+    if (theme === 'dark' || theme === 'light') return theme;
+    return root.matchMedia && root.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   }
 
-  function restoreOriginalTheme() {
+  function clearSkinAttributes() {
     if (typeof document === 'undefined') return;
     const html = document.documentElement;
     if (html) {
@@ -227,35 +195,11 @@
       html.removeAttribute(GROUND_ATTR);
       html.removeAttribute(ORIG_THEME_ATTR);
       html.removeAttribute(SURFACE_ATTR);
-      if (origThemeSaved) {
-        if (origHtmlTheme === null) {
-          html.removeAttribute('data-theme');
-        } else {
-          html.setAttribute('data-theme', origHtmlTheme);
-        }
-        if (origHtmlThemeActual === null) {
-          html.removeAttribute('data-theme-actual');
-        } else {
-          html.setAttribute('data-theme-actual', origHtmlThemeActual);
-        }
-        if (origColorSchemeLock === null) {
-          html.removeAttribute('color-scheme-lock');
-        } else {
-          html.setAttribute('color-scheme-lock', origColorSchemeLock);
-        }
-      }
     }
     const quark = document.querySelector('.quark-root');
     if (quark) {
       quark.removeAttribute(SKIN_ATTR);
       quark.removeAttribute(GROUND_ATTR);
-      if (origThemeSaved) {
-        if (origQuarkTheme === null) {
-          quark.removeAttribute('data-theme');
-        } else {
-          quark.setAttribute('data-theme', origQuarkTheme);
-        }
-      }
     }
   }
 
@@ -908,7 +852,7 @@
 
     return `/* Qwen Skin Studio Runtime Styles — Zero Hash Class Dependency */
 ${scopeSelector} {
-  color-scheme: ${ground};
+  color-scheme: ${ground} !important;
 ${allVarLines.join('\n')}
 }
 
@@ -1814,72 +1758,19 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
     }, 460);
   }
 
-  function enforceThemeAttrs() {
-    if (!activeSkin || typeof document === 'undefined') return;
-    const ground = activeSkin.baseGround === 'light' ? 'light' : 'dark';
-    const html = document.documentElement;
-    if (html) {
-      if (html.getAttribute('data-theme') !== ground) html.setAttribute('data-theme', ground);
-      if (html.getAttribute('data-theme-actual') !== ground) html.setAttribute('data-theme-actual', ground);
-      if (html.getAttribute('color-scheme-lock') !== ground) html.setAttribute('color-scheme-lock', ground);
-    }
-    const quark = document.querySelector('.quark-root');
-    if (quark && quark.getAttribute('data-theme') !== ground) {
-      quark.setAttribute('data-theme', ground);
-    }
-  }
-
-  function startThemeAttrObserver() {
-    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
-    const html = document.documentElement;
-    if (!html || themeAttrObserver) return;
-    themeAttrObserver = new MutationObserver(mutations => {
-      if (!activeSkin) return;
-      // Qianwen's new-tab renderer also observes these attributes. Writing from both
-      // observers in the same microtask checkpoint can starve rendering and CDP.
-      if (!themeAttrTimer && Date.now() - lastThemeRepair > 500) {
-        themeAttrTimer = setTimeout(() => {
-          themeAttrTimer = 0;
-          lastThemeRepair = Date.now();
-          enforceThemeAttrs();
-        }, 100);
-      }
-      for (const m of mutations) {
-        if (m.attributeName === 'data-active-surface') {
-          scheduleInteractionScan();
-          break;
-        }
-      }
-    });
-    themeAttrObserver.observe(html, {
-      attributes: true,
-      attributeFilter: ['data-theme', 'data-theme-actual', 'color-scheme-lock', 'data-active-surface']
-    });
-  }
-
-  function stopThemeAttrObserver() {
-    clearTimeout(themeAttrTimer);
-    themeAttrTimer = 0;
-    lastThemeRepair = 0;
-    if (themeAttrObserver) {
-      themeAttrObserver.disconnect();
-      themeAttrObserver = null;
-    }
-  }
-
   function startShellObserver() {
     if (isSettingsSurface()) return;
     if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
     if (!shellObserver && document.body) {
       shellObserver = new MutationObserver(mutations => {
-        for (const m of mutations) {
-          if (m.type === 'childList' && (m.addedNodes.length || m.removedNodes.length)) {
-            scheduleShellScan();
-            return;
-          }
+        if (mutations.some(m => m.attributeName === 'data-active-surface')) {
+          scheduleInteractionScan();
+        } else {
+          scheduleShellScan();
         }
       });
       shellObserver.observe(document.body, { childList: true, subtree: true });
+      shellObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-active-surface'] });
     }
     if (typeof window !== 'undefined') {
       if (!resizeHandler) {
@@ -1948,7 +1839,6 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
       return;
     }
 
-    saveOriginalThemeOnce();
     activeSkin = skin;
     activeTuning = tuning || skin.defaults || {};
 
@@ -1956,24 +1846,19 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
     const settingsMode = isSettingsSurface();
     const html = document.documentElement;
     if (html) {
-      html.setAttribute('data-theme', ground);
-      html.setAttribute('data-theme-actual', ground);
-      html.setAttribute('color-scheme-lock', ground);
       html.setAttribute(SKIN_ATTR, skin.id);
       html.setAttribute(GROUND_ATTR, ground);
-      html.setAttribute(ORIG_THEME_ATTR, origBootGround);
+      html.setAttribute(ORIG_THEME_ATTR, readNativeGround(html));
       html.setAttribute(SURFACE_ATTR, settingsMode ? 'settings' : 'main');
     }
     const quark = document.querySelector('.quark-root');
     if (quark) {
-      quark.setAttribute('data-theme', ground);
       quark.setAttribute(SKIN_ATTR, skin.id);
       quark.setAttribute(GROUND_ATTR, ground);
     }
 
     const style = ensureStyleElement();
     style.textContent = buildRuntimeCss(skin, activeTuning);
-    startThemeAttrObserver();
 
     if (!settingsMode) {
       // Run shell scanner immediately and keep watching SPA transitions (debounced to avoid slider storms).
@@ -1982,7 +1867,6 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
       if (shellFollowupTimer) clearTimeout(shellFollowupTimer);
       shellFollowupTimer = setTimeout(() => {
         shellFollowupTimer = 0;
-        enforceThemeAttrs();
         softenOpaqueShells();
       }, 1600);
       startShellObserver();
@@ -1995,7 +1879,6 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
   function clear() {
     activeSkin = null;
     activeTuning = null;
-    stopThemeAttrObserver();
     stopShellObserver();
     clearShellLayers();
     if (typeof document !== 'undefined') {
@@ -2004,7 +1887,7 @@ html[${SKIN_ATTR}][${SURFACE_ATTR}="settings"] .ant-tooltip-inner {
         style.parentNode.removeChild(style);
       }
     }
-    restoreOriginalTheme();
+    clearSkinAttributes();
   }
 
   root.__QWEN_SKIN_TOKEN_ENGINE__ = {

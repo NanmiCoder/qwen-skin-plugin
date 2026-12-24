@@ -699,6 +699,28 @@ async function checkCdpDesktopDaemon() {
         details.push(`媒体分片 ${(chunk.length / 1024).toFixed(1)} KB（blob: URL，设置窗口不注入，主包零视频）`);
       }
 
+      // Desktop chat can be advertised as newtab. Neither the URL nor qwen-root alone is sufficient.
+      const chat = 'https://www.qianwen.com/chat';
+      const tab = 'chrome://newtab/';
+      const settings = 'chrome://qianwen-settings/';
+      const pricing = 'https://platform.qianwenai.com/pricing/token-plan';
+      for (const [url, href, isDesktopRoot, expected] of [
+        [tab, chat, true, true],
+        [chat, chat + '/workbench', true, true],
+        [settings, settings, false, true],
+        [chat, chat, false, false],
+        [tab, tab, false, false],
+        [tab, pricing, true, false],
+        [pricing, pricing, true, false],
+        [settings, chat, true, false],
+        [chat, chat + '?qw-skin=off', true, false],
+        [tab, 'https://www.qianwen.com/desktop-pages/launcher', true, false]
+      ]) {
+        const allowed = mod.isEligibleProbedTarget({ url }, { href, isQwenRoot: true, isDesktopRoot });
+        if (allowed !== expected) errors.push(`客户端注入范围错误: ${url} → ${href}, desktop=${isDesktopRoot}`);
+      }
+      if (mod.shouldInjectMediaChunk({ url: pricing })) errors.push('禁止向定价网页注入媒体');
+
       // Signing-safety regression check: NEVER hold persistent page-level CDP WebSocket on main Qianwen pages
       // (holding page WS breaks chrome.quarkWirelessSecurityGuardPrivate.sign -> 403 EX015)
       if (typeof mod.shouldKeepPageSessionOpen !== 'function') {
@@ -798,6 +820,14 @@ async function checkCdpDesktopDaemon() {
       // Persistent skin (autostart watcher) invariants
       if (typeof mod.parseEtime !== 'function' || mod.parseEtime('05:07') !== 307 || mod.parseEtime('1-02:03:04') !== 93784) {
         errors.push('watcher 进程存活时长解析 parseEtime 异常');
+      }
+      const macApp = '/Applications/Qianwen.app/Contents/MacOS/Qianwen';
+      const shell = `123 00:01 zsh /bin/zsh -c echo ${macApp} --remote-debugging-port=19222`;
+      const app = `456 00:03 Qianwen     ${macApp}`;
+      const macMain = mod.pickMacMainProcess(`${shell}\n${app}`);
+      if (mod.pickMacMainProcess(shell) || macMain?.pid !== 456 || macMain.port !== 0 ||
+          mod.pickMacMainProcess(`${app} --remote-debugging-port=19222`)?.port !== 19222) {
+        errors.push('macOS 守护须识别千问主进程，跳过命令行中提到客户端路径的其他进程');
       }
       for (const needle of ['--watch', 'registerAutostart', 'unregisterAutostart', 'FRESH_LAUNCH_SEC', 'syncUserSwitchFromSideTarget']) {
         if (!daemonSrc.includes(needle)) errors.push(`cdp-daemon.mjs 缺少持久换肤能力: ${needle}`);
@@ -1071,13 +1101,30 @@ async function checkSkinPackEngine() {
 
     // 3d. Verify tokenEngine preserves ALL 7 derived Qianwen namespaces while dropping malicious external keys
     const mockStyle = { textContent: '', id: '', setAttribute() {} };
+    // The desktop client owns its theme. Even a write of the same value notifies its observers.
+    const nativeWrites = [];
+    function mockRoot(name) {
+      const attrs = new Map([['data-theme', 'auto'], ['data-theme-actual', 'light'], ['color-scheme-lock', 'light']]);
+      return {
+        getAttribute(key) { return attrs.get(key) ?? null; },
+        setAttribute(key, value) {
+          if (!key.startsWith('data-qw-')) nativeWrites.push(`${name} set ${key}`);
+          attrs.set(key, value);
+        },
+        removeAttribute(key) {
+          if (!key.startsWith('data-qw-')) nativeWrites.push(`${name} remove ${key}`);
+          attrs.delete(key);
+        }
+      };
+    }
+    const quark = mockRoot('.quark-root');
     const mockDoc = {
-      documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute() { return 'dark'; } },
+      documentElement: mockRoot('html'),
       head: { appendChild() {} },
       body: null,
       getElementById() { return mockStyle; },
       createElement() { return mockStyle; },
-      querySelector() { return null; },
+      querySelector(sel) { return sel === '.quark-root' ? quark : null; },
       querySelectorAll() { return []; }
     };
     sandbox.document = mockDoc;
@@ -1093,6 +1140,9 @@ async function checkSkinPackEngine() {
       defaults: { surfaceOpacity: 0.8, scrimOpacity: 0.7, radiusStyle: 'soft' }
     }, { surfaceOpacity: 0.8, scrimOpacity: 0.7, radiusStyle: 'soft' });
     const cssOut = mockStyle.textContent || '';
+    if (mockDoc.documentElement.getAttribute('data-qw-ground') !== 'dark' || !cssOut.includes('color-scheme: dark')) {
+      errors.push('客户端保持浅色时，深色皮肤仍须通过插件属性和 CSS 生效');
+    }
     for (const requiredPrefix of [
       '--ty-theme-primary:',
       '--quark-pc-color-',
@@ -1133,6 +1183,10 @@ async function checkSkinPackEngine() {
         ? [{ removeAttribute(a) { if (a === 'data-qw-shell-layer') residualRemoved = true; } }]
         : [];
     te.clear();
+    if (nativeWrites.length) errors.push(`换肤或清理改写了客户端原生属性: ${nativeWrites.join(', ')}`);
+    if (mockDoc.documentElement.getAttribute('data-qw-ground') || quark.getAttribute('data-qw-skin')) {
+      errors.push('关闭皮肤后插件属性未清除');
+    }
     if (!residualRemoved) {
       errors.push('tokenEngine.clear() 未兜底清理页面残留的 data-qw-shell-layer 属性');
     }
