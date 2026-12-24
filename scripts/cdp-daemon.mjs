@@ -594,38 +594,20 @@ export function buildInjectionBundle(extDir, assetBaseUrl = '') {
   const parts = [
     ';(function __QWEN_SKIN_CDP_BOOT__() {',
     '  "use strict";',
-    '  if (globalThis.__QWEN_SKIN_RUNTIME__ || globalThis.__QWEN_SKIN_CDP_PENDING__) return;',
-    '  function __qwCheckSurface__() {',
-    '    try {',
-    '      const proto = String(location.protocol || "").toLowerCase();',
-    '      const host = String(location.hostname || "").toLowerCase();',
-    '      const pathname = String(location.pathname || "");',
-    '      const search = String(location.search || "");',
-    '      if (search.includes("qw-skin=off")) return { ok: false, wait: false, isSettingsWin: false };',
-    '      if (/^\\/desktop-pages\\/(launcher|sidebar)/i.test(pathname)) return { ok: false, wait: false, isSettingsWin: false };',
-    '      const isSettingsWin = proto === "chrome:" && host === "qianwen-settings";',
-    '      const isQianwenDomain = /(^|\\.)(qianwen\\.com|qianwenai\\.com|tongyi\\.aliyun\\.com|tongyi\\.com|qwen\\.ai)$/i.test(host);',
-    '      const isQianwenRoot = !!(typeof document !== "undefined" && document.documentElement && document.documentElement.classList.contains("qwen-root"));',
-    '      if (isQianwenDomain || isQianwenRoot || isSettingsWin) return { ok: true, wait: false, isSettingsWin };',
-    '      const isNewtab = proto === "chrome:" && host === "newtab";',
-    '      return { ok: false, wait: isNewtab, isSettingsWin: false };',
-    '    } catch (_) {',
-    '      return { ok: false, wait: false, isSettingsWin: false };',
-    '    }',
-    '  }',
-    '  function __qwRunInject__(isSettingsWin) {',
-    '    if (globalThis.__QWEN_SKIN_RUNTIME__) return;',
-    '    globalThis.__QWEN_SKIN_CDP_PENDING__ = false;',
-    '    if (isSettingsWin) globalThis.__QWEN_SKIN_SURFACE__ = "settings";',
-    `    globalThis.__QWEN_SKIN_CDP_MODE__ = true;`,
-    `    globalThis.__QWEN_SKIN_ASSET_BASE__ = ${JSON.stringify(assetBaseUrl)};`,
-    `    globalThis.__QWEN_SKIN_CATALOG__ = ${JSON.stringify(catalog)};`,
-    `    globalThis.__QWEN_SKIN_BUILD_INFO__ = ${JSON.stringify(readLocalBuildInfo(extDir))};`,
-    `    const __QW_POOL__ = ${JSON.stringify(assetPool)};`,
-    `    const __QW_IDX__ = ${JSON.stringify(keyToPoolIdx)};`,
-    '    const __QW_URIS__ = Object.create(null);',
-    '    for (const k in __QW_IDX__) { __QW_URIS__[k] = __QW_POOL__[__QW_IDX__[k]]; }',
-    '    globalThis.__QWEN_SKIN_DATA_URIS__ = __QW_URIS__;'
+    '  if (globalThis.__QWEN_SKIN_RUNTIME__ || location.search.includes("qw-skin=off")) return;',
+    '  const isSettingsWin = location.protocol === "chrome:" && location.hostname === "qianwen-settings";',
+    // Check again in the document: the target may have navigated since the daemon probe.
+    `  if (!isSettingsWin && !(${DESKTOP_ROOT_EXPR})) return;`,
+    '  if (isSettingsWin) globalThis.__QWEN_SKIN_SURFACE__ = "settings";',
+    '  globalThis.__QWEN_SKIN_CDP_MODE__ = true;',
+    `  globalThis.__QWEN_SKIN_ASSET_BASE__ = ${JSON.stringify(assetBaseUrl)};`,
+    `  globalThis.__QWEN_SKIN_CATALOG__ = ${JSON.stringify(catalog)};`,
+    `  globalThis.__QWEN_SKIN_BUILD_INFO__ = ${JSON.stringify(readLocalBuildInfo(extDir))};`,
+    `  const __QW_POOL__ = ${JSON.stringify(assetPool)};`,
+    `  const __QW_IDX__ = ${JSON.stringify(keyToPoolIdx)};`,
+    '  const __QW_URIS__ = Object.create(null);',
+    '  for (const k in __QW_IDX__) { __QW_URIS__[k] = __QW_POOL__[__QW_IDX__[k]]; }',
+    '  globalThis.__QWEN_SKIN_DATA_URIS__ = __QW_URIS__;'
   ];
 
   for (const relScript of RUNTIME_SCRIPTS) {
@@ -636,53 +618,7 @@ export function buildInjectionBundle(extDir, assetBaseUrl = '') {
     parts.push(`\n/* --- ${relScript} --- */\n${fs.readFileSync(absScript, 'utf8')}`);
   }
 
-  parts.push(
-    '  }',
-    '  const __initCheck__ = __qwCheckSurface__();',
-    '  if (__initCheck__.ok) {',
-    '    __qwRunInject__(__initCheck__.isSettingsWin);',
-    '  } else if (__initCheck__.wait && typeof document !== "undefined") {',
-    '    // chrome://newtab/ on reload runs before HTML parses; wait briefly for qwen-root hydration',
-    '    globalThis.__QWEN_SKIN_CDP_PENDING__ = true;',
-    '    let __done__ = false;',
-    '    let __obs__ = null;',
-    '    let __obsAttachedRoot__ = false;',
-    '    let __timer__ = 0;',
-    '    const __tryNow__ = () => {',
-    '      if (__done__) return;',
-    '      if (__obs__ && !__obsAttachedRoot__ && document.documentElement) {',
-    '        __obsAttachedRoot__ = true;',
-    '        try { __obs__.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] }); } catch (_) {}',
-    '      }',
-    '      const c = __qwCheckSurface__();',
-    '      if (c.ok) {',
-    '        __done__ = true;',
-    '        if (__obs__) { try { __obs__.disconnect(); } catch (_) {} }',
-    '        if (__timer__) clearTimeout(__timer__);',
-    '        __qwRunInject__(c.isSettingsWin);',
-    '      }',
-    '    };',
-    '    document.addEventListener("DOMContentLoaded", __tryNow__, { once: true });',
-    '    if (typeof MutationObserver === "function") {',
-    '      __obs__ = new MutationObserver(__tryNow__);',
-    '      if (document.documentElement) {',
-    '        __obsAttachedRoot__ = true;',
-    '        try { __obs__.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] }); } catch (_) {}',
-    '      } else {',
-    '        try { __obs__.observe(document, { childList: true }); } catch (_) {}',
-    '      }',
-    '    }',
-    '    __timer__ = setTimeout(() => {',
-    '      __tryNow__();',
-    '      if (!__done__) {',
-    '        __done__ = true;',
-    '        globalThis.__QWEN_SKIN_CDP_PENDING__ = false;',
-    '        if (__obs__) { try { __obs__.disconnect(); } catch (_) {} }',
-    '      }',
-    '    }, 4500);',
-    '  }',
-    '})();'
-  );
+  parts.push('})();');
   return parts.join('\n');
 }
 
@@ -729,10 +665,7 @@ export function buildMediaChunk(extDir) {
   return [
     ';(function __QWEN_SKIN_MEDIA_CHUNK__() {',
     '  "use strict";',
-    '  try {',
-    '    var search = String(location.search || ""), pathname = String(location.pathname || "");',
-    '    if (search.indexOf("qw-skin=off") >= 0 || /^\\/desktop-pages\\/(launcher|sidebar)/i.test(pathname)) return;',
-    '  } catch (_) {}',
+    `  if (!globalThis.__QWEN_SKIN_CDP_MODE__ || !(${DESKTOP_ROOT_EXPR}) || location.search.includes("qw-skin=off")) return;`,
     '  var M = globalThis.__QWEN_SKIN_MEDIA__;',
     '  if (!M || typeof M !== "object") { M = {}; globalThis.__QWEN_SKIN_MEDIA__ = M; }',
     `  var ID = ${JSON.stringify(chunkId)};`,
@@ -758,7 +691,7 @@ export function buildMediaChunk(extDir) {
 
 /** Main Qianwen pages get the media chunk; the standalone settings window only needs posters for thumbnails. */
 export function shouldInjectMediaChunk(target) {
-  return !!target && !isSettingsTarget(target);
+  return !!target && isMainTargetUrl(target.url);
 }
 
 /* ---------------- Qianwen App Detection & Launch ---------------- */
@@ -999,17 +932,19 @@ export function shouldReprobeOnTargetChange(prevInfo, nextInfo) {
   return false;
 }
 
+// Qianwen exposes the main chat as chrome://newtab/ on some releases.
+// A target URL only selects candidates. The desktop DOM marker is required for injection.
+function isMainTargetUrl(url) {
+  return /^chrome:\/\/newtab\/?$/i.test(url) ||
+    (/^https:\/\/(?:www\.)?qianwen\.com(\/|$)/i.test(url) && !/\/desktop-pages\//i.test(url));
+}
+
 function isCandidateTarget(target) {
   if (!target || target.type !== 'page' || !target.webSocketDebuggerUrl) return false;
-  const url = String(target.url || '');
-  if (url === 'chrome://newtab/' || url === 'chrome://newtab') return true;
-  if (isSettingsTarget(target)) return true;
-  if (/^https:\/\/([^/]*\.)?(qianwen\.com|qianwenai\.com|tongyi\.aliyun\.com|tongyi\.com|qwen\.ai)(\/|$)/i.test(url)) {
-    if (/\/desktop-pages\/(launcher|sidebar)/i.test(url)) return false;
-    return true;
-  }
-  return false;
+  return isSettingsTarget(target) || isMainTargetUrl(target.url);
 }
+
+const DESKTOP_ROOT_EXPR = `!!document.documentElement?.matches('html.qwen-root[data-html-entry="desktop"]') && !location.pathname.startsWith('/desktop-pages/')`;
 
 const VERIFY_DOM_EXPR = `(() => {
   const html = document.documentElement;
@@ -1021,6 +956,7 @@ const VERIFY_DOM_EXPR = `(() => {
     readyState: String(document.readyState || ''),
     surface: html ? (html.getAttribute('data-qw-surface') || (location.hostname === 'qianwen-settings' ? 'settings' : 'main')) : 'main',
     isQwenRoot: !!(html && html.classList.contains('qwen-root')),
+    isDesktopRoot: ${DESKTOP_ROOT_EXPR},
     injected: !!rt,
     pending: !!globalThis.__QWEN_SKIN_CDP_PENDING__,
     cdpMode: !!globalThis.__QWEN_SKIN_CDP_MODE__,
@@ -1054,6 +990,7 @@ const VERIFY_DOM_EXPR = `(() => {
 
 // Re-enable a skin the user switched off last time, when they explicitly run the launcher again
 const FORCE_ENABLE_PRELUDE =
+  `if (${DESKTOP_ROOT_EXPR}) ` +
   'try{var __k="qw-skin-settings-v1",__s=JSON.parse(localStorage.getItem(__k)||"null");' +
   'if(__s&&__s.enabled===false){__s.enabled=true;localStorage.setItem(__k,JSON.stringify(__s));}}catch(_){}\n';
 
@@ -1109,14 +1046,10 @@ function isPageReadyForStatus(p) {
   return !!p.hasBackdrop;
 }
 
-function isEligibleProbedTarget(target, dom) {
-  if (!dom) return false;
-  const href = String(dom.href || target.url || '');
-  if (href.includes('qw-skin=off')) return false;
-  if (isSettingsTarget(target)) return true;
-  if (dom.isQwenRoot) return true;
-  return /^https:\/\/([^/]*\.)?(qianwen\.com|qianwenai\.com|tongyi\.aliyun\.com|tongyi\.com|qwen\.ai)(\/|$)/i.test(href) &&
-    !/\/desktop-pages\/(launcher|sidebar)/i.test(href);
+export function isEligibleProbedTarget(target, dom) {
+  if (!target || !dom || !dom.href || dom.href.includes('qw-skin=off')) return false;
+  if (isSettingsTarget(target)) return isSettingsTarget({ url: dom.href });
+  return isMainTargetUrl(target.url) && isMainTargetUrl(dom.href) && dom.isDesktopRoot === true;
 }
 
 async function probeTarget(target) {
@@ -1708,7 +1641,7 @@ async function runStatus(opts) {
     pages: []
   };
   try {
-    if (process.platform === 'win32' && !(await windowsCdpOwner(opts.cdpPort))) {
+    if (!(await hasDesktopCdp(opts.cdpPort))) {
       throw new Error(`未检测到千问监听换肤端口 ${opts.cdpPort}`);
     }
     const targets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 2000);
@@ -1761,9 +1694,12 @@ async function runTeardown(opts) {
 
   // 1) Immediately tear down injected runtime, Shadow DOM hosts & optional local data in live Qianwen pages
   try {
-    const targets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 2000);
+    const targets = await hasDesktopCdp(opts.cdpPort)
+      ? await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 2000) : [];
     const candidates = Array.isArray(targets) ? targets.filter(isCandidateTarget) : [];
     const teardownExpr = `(async () => {
+      const settings = location.protocol === 'chrome:' && location.hostname === 'qianwen-settings';
+      if (!globalThis.__QWEN_SKIN_CDP_MODE__ && !settings && !(${DESKTOP_ROOT_EXPR})) return false;
       const purge = ${opts.purgeData ? 'true' : 'false'};
       try {
         const rt = globalThis.__QWEN_SKIN_RUNTIME__;
@@ -1823,12 +1759,12 @@ async function runTeardown(opts) {
       let client = null;
       try {
         client = await openCdpClient(t.webSocketDebuggerUrl);
-        await client.send('Runtime.evaluate', {
+        const response = await client.send('Runtime.evaluate', {
           expression: teardownExpr,
           awaitPromise: true,
           returnByValue: true
         }, 4000);
-        result.cleanedPages++;
+        if (response.result?.value === true) result.cleanedPages++;
       } catch (_) {
         // Ignore transient targets
       } finally {
@@ -1896,9 +1832,7 @@ async function runResident(opts) {
     let cdpReady = false;
     try {
       await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/version`, 1200);
-      const existingTargets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 1200);
-      const hasQwenTarget = Array.isArray(existingTargets) && existingTargets.some(isCandidateTarget);
-      if (process.platform === 'win32' ? await windowsCdpOwner(opts.cdpPort) : hasQwenTarget || isQianwenProcessRunning()) {
+      if (await hasDesktopCdp(opts.cdpPort)) {
         cdpReady = true;
       } else {
         cleanup();
@@ -2222,7 +2156,7 @@ async function runResident(opts) {
     }
     let targets = null;
     try {
-      if (process.platform === 'win32' && !(await windowsCdpOwner(opts.cdpPort))) {
+      if ((!browserClient || browserClient.isClosed()) && !(await hasDesktopCdp(opts.cdpPort))) {
         throw new Error('Qianwen CDP listener not ready');
       }
       targets = await httpGetJson(`http://127.0.0.1:${opts.cdpPort}/json/list`, 1800);
@@ -2362,14 +2296,6 @@ async function runResident(opts) {
           continue;
         }
 
-        // If a main page is still mid-reload (`loading` without qwen-root), wait briefly before sending 4 MB bundle
-        if (!isSettingsTarget(target) && preDom && preDom.readyState === 'loading' && !preDom.isQwenRoot) {
-          sharedCli.close();
-          sharedCli = null;
-          wakeLoop(260);
-          continue;
-        }
-
         let targetBundle = bundleSource;
         if (forceEnableUntil && Date.now() < forceEnableUntil && !isSettingsTarget(target)) {
           targetBundle = FORCE_ENABLE_PRELUDE + bundleSource;
@@ -2474,6 +2400,21 @@ async function runResident(opts) {
 
 const FRESH_LAUNCH_SEC = 25;
 
+// A new-tab target alone is no proof that this port belongs to Qianwen.
+async function hasDesktopCdp(port) {
+  if (process.platform === 'win32') return !!(await windowsCdpOwner(port));
+  const main = findQianwenMainProcess();
+  if (main?.port !== port) return false;
+  if (process.platform !== 'darwin') return true;
+  try {
+    const owner = execFileSync('/usr/sbin/lsof', ['-nP', '-a', '-p', String(main.pid), `-iTCP:${port}`, '-sTCP:LISTEN', '-t'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 });
+    return Number(owner.trim()) === main.pid;
+  } catch (_) {
+    return false;
+  }
+}
+
 // On Windows the shortcut supplies the port at cold start. Validate the actual listener before attaching,
 // including after a fast app restart or a port collision with an ordinary Chromium browser.
 let verifiedWinBrowser = { url: '', pid: 0 };
@@ -2550,18 +2491,22 @@ export function pickWinMainProcess(out) {
   return main;
 }
 
+// Require the executable name from ps: a shell command may mention both the app path and the port.
+export function pickMacMainProcess(out) {
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(\S+)\s+Qianwen\s+(.*)$/.exec(line);
+    if (!m || !/\/Qianwen\.app\/Contents\/MacOS\/Qianwen(\s|$)/.test(m[3])) continue;
+    return { pid: +m[1], ageSec: parseEtime(m[2]), port: parseCdpPortFromArgs(m[3]) };
+  }
+  return null;
+}
+
 // -> { pid, ageSec, port, exe? } of Qianwen's main browser process, or null
 function findQianwenMainProcess(fresh = false) {
   try {
     if (process.platform === 'darwin') {
-      const out = execFileSync('ps', ['-axo', 'pid=,etime=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
-      for (const line of out.split('\n')) {
-        const m = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-        if (!m) continue;
-        if (!/\/Qianwen\.app\/Contents\/MacOS\/Qianwen(\s|$)/.test(m[3])) continue;
-        return { pid: +m[1], ageSec: parseEtime(m[2]), port: parseCdpPortFromArgs(m[3]) };
-      }
-      return null;
+      const out = execFileSync('ps', ['-axo', 'pid=,etime=,ucomm=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 });
+      return pickMacMainProcess(out);
     }
     if (process.platform === 'win32') {
       const list = execFileSync('tasklist', ['/FI', 'IMAGENAME eq Qianwen.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 });

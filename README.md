@@ -35,7 +35,7 @@ https://github.com/user-attachments/assets/94430513-edfe-47cb-a3a2-5a93f6d70643
 
 ## 一句话安装
 
-无需 `npm install`，仓库已预置零依赖跨平台 CDP 桌面注入引擎（[`scripts/cdp-daemon.mjs`](./scripts/cdp-daemon.mjs)）与浏览器 MV3 扩展包（[`extension/`](./extension/)）。macOS、Windows 和 Linux 都可以复制下面这段话，发给 **千问桌面端（工作助理）** 或能在本机执行命令的编程 Agent。
+无需 `npm install`，仓库已预置零依赖跨平台 CDP 桌面注入引擎（[`scripts/cdp-daemon.mjs`](./scripts/cdp-daemon.mjs)）与皮肤资源（[`extension/`](./extension/)）。macOS、Windows 和 Linux 都可以复制下面这段话，发给 **千问桌面端（工作助理）** 或能在本机执行命令的编程 Agent。
 
 ```text
 请按仓库里的 SKILL.md 为我的千问桌面端安装千问大小姐皮肤。如果是 Windows，请先检查是否已独立安装 Node.js，缺少时提醒我安装 Node.js LTS。安装后告诉我从哪里打开千问，并在打开后确认主页面已显示皮肤入口和背景。
@@ -168,7 +168,7 @@ node ~/.qianwen-skins/cdp-daemon.mjs --status --json
    powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Json
    ```
 
-4. 部署完成后，按上方对应系统说明运行一次 `~/.qianwen-skins/launch-qianwen-skin.*` 让皮肤立即生效（或在浏览器加载 `~/.qianwen-skins/extension`）；之后正常打开千问会自动带皮肤。
+4. 部署完成后，按上方对应系统说明运行一次 `~/.qianwen-skins/launch-qianwen-skin.*` 让皮肤立即生效。之后正常打开千问桌面客户端会自动带皮肤。
 
 </details>
 
@@ -676,6 +676,8 @@ print('\n'.join('ERROR: ' + e for e in errs) if errs else 'ALL CHECKS PASSED')
 ## 抗升级三层架构
 
 基于实测的千问桌面端 Chromium 内核与 `@ali/qianwen-theme` 语义主题系统构建三层防线，兼顾抗官方升级与日常对话零干扰：
+
+换肤仅限千问桌面主界面和独立设置窗。主界面须带有 `html.qwen-root[data-html-entry="desktop"]` 标记。客户端升级后若识别不到该标记，插件会跳过注入。皮肤通过 `data-qw-ground` 和 CSS 控制明暗，只读取客户端的原生主题，避免双方反复改写主题导致启动卡死。
 
 <p align="center">
   <img src="./assets/readme/architecture-flow.svg" width="100%" alt="千问大小姐换肤插件三层抗升级架构流程图" />
